@@ -1,0 +1,26 @@
+<svg width="560" height="760" viewBox="0 0 560 760" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>Rear view of a Maharashtrian farmer wearing a shirt and dhotar</title>
+  <defs>
+    <linearGradient id="shirt" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#FCFCFC"/><stop offset="1" stop-color="#AFAFAF"/></linearGradient>
+    <linearGradient id="dhotar" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#F7F7F7"/><stop offset=".55" stop-color="#C7C7C7"/><stop offset="1" stop-color="#EEEEEE"/></linearGradient>
+    <linearGradient id="bucket" x1="0" x2="1"><stop stop-color="#E3E3E3"/><stop offset=".5" stop-color="#777"/><stop offset="1" stop-color="#F4F4F4"/></linearGradient>
+  </defs>
+  <path d="M223 90c0-44 28-73 58-73 34 0 61 30 61 74v39h-119V90Z" fill="#151515"/>
+  <path d="M244 112h77v51h-77z" fill="#2C2C2C"/>
+  <path d="M212 122c14-27 39-39 69-39 30 0 57 12 72 39v33H212v-33Z" fill="#191919"/>
+  <path d="M199 154h162l38 50-12 247H171l-12-247 40-50Z" fill="url(#shirt)" stroke="#1E1E1E" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M210 160c19 15 42 22 70 22 26 0 50-7 70-22" stroke="#777" stroke-width="7" opacity=".72"/>
+  <path d="M184 178 126 231l-13 179c-2 36 26 65 62 65 34 0 58-24 61-55l16-145-68-97Z" fill="#2C2C2C"/>
+  <path d="M376 178 435 232l19 173c4 35-21 66-57 70-33 4-62-20-67-53l-17-148 63-96Z" fill="#242424"/>
+  <path d="M166 430c20 6 40 5 60-2l-5 59c-18 9-37 10-57 3l2-60Z" fill="#A8A8A8"/>
+  <path d="M339 429c18 6 38 6 58-1l8 60c-18 8-38 8-57-1l-9-58Z" fill="#9D9D9D"/>
+  <path d="M158 446h232l13 97c4 31-7 56-31 75l-19 15H194l-25-15c-23-18-34-44-30-75l19-97Z" fill="url(#dhotar)" stroke="#202020" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M272 451v181M183 517c26 18 54 26 86 26 34 0 67-8 98-26M203 617l55-73M337 617l-55-73" stroke="#8B8B8B" stroke-width="7" opacity=".7"/>
+  <path d="M194 627h72l-6 91H168l26-91ZM290 627h67l31 91h-94l-4-91Z" fill="#E5E5E5" stroke="#252525" stroke-width="7"/>
+  <path d="M151 714h112c0 20-15 31-38 31h-68c-10 0-15-15-6-31ZM289 714h107c10 16 4 31-7 31h-67c-18 0-30-11-33-31Z" fill="#151515"/>
+  <path d="M439 460c19 0 35 14 35 33v46h-19v-46c0-8-7-14-16-14-10 0-17 6-17 14v18h-19v-18c0-19 16-33 36-33Z" fill="#BDBDBD" stroke="#202020" stroke-width="6"/>
+  <path d="M391 527c0-19 15-34 34-34h79c19 0 34 15 34 34l-12 134c-2 18-17 32-35 32h-53c-18 0-33-14-35-32l-12-134Z" fill="url(#bucket)" stroke="#1E1E1E" stroke-width="8"/>
+  <path d="M400 552h128M407 656h112" stroke="#575757" stroke-width="6" opacity=".6"/>
+  <path d="M408 368c6 37 17 66 35 91" stroke="#202020" stroke-width="14" stroke-linecap="round"/>
+  <path d="M117 368c-6 37-11 62-18 82" stroke="#202020" stroke-width="14" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,627 @@
+import base64
+import io
+import json
+from difflib import SequenceMatcher
+import os
+import re
+import urllib.parse
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import httpx
+from PIL import Image
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel, Field
+
+from config import GEMINI_API_KEY, GEMINI_MODEL, HF_TOKEN, OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_VISION_MODEL, get_hf_headers
+
+router = APIRouter(prefix="/api/disease", tags=["disease"])
+
+DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "crop_catalog.json"
+
+
+def _clean_text(text: str) -> str:
+    """Strip bracketed text and extra punctuation for search."""
+    return re.sub(r"\(.*?\)", "", text).strip()
+
+
+def _generate_videos(crop: str, disease: str) -> List[Dict[str, Any]]:
+    """
+    Generate authentic video links across YouTube, Instagram, and Facebook
+    specifically tailored for the given crop and disease.
+    """
+    clean_d = _clean_text(disease)
+    yt_query = f"{crop} {clean_d} disease identification treatment control"
+    fb_query = f"{crop} {clean_d} control spray treatment"
+    insta_tag = re.sub(r"[^a-zA-Z0-9]", "", clean_d.lower())
+    if len(insta_tag) < 3:
+        insta_tag = f"{crop.lower()}farming"
+
+    encoded_yt = urllib.parse.quote(yt_query)
+    encoded_fb = urllib.parse.quote(fb_query)
+
+    return [
+        {
+            "platform": "youtube",
+            "title": f"{crop} {clean_d}: Identification & Chemical/Organic Spray Guide",
+            "channel": "Krishi Vigyan Kendra & Agri Experts",
+            "duration": "8:20",
+            "url": f"https://www.youtube.com/results?search_query={encoded_yt}",
+            "badge": "YouTube Tutorial",
+            "color": "#FF0000",
+        },
+        {
+            "platform": "instagram",
+            "title": f"Quick Field Symptoms & Spray Reel: #{crop.lower()} #{insta_tag}",
+            "channel": "AgriTech Reels & Kisan Advisory",
+            "duration": "0:55",
+            "url": f"https://www.instagram.com/explore/tags/{insta_tag}/",
+            "badge": "Instagram Reel",
+            "color": "#E1306C",
+        },
+        {
+            "platform": "facebook",
+            "title": f"Farmer Community Discussion & Live Spray Video: {crop} {clean_d}",
+            "channel": "Indian Farmers Group & Extension Live",
+            "duration": "12:45",
+            "url": f"https://www.facebook.com/watch/search/?q={encoded_fb}",
+            "badge": "Facebook Video",
+            "color": "#1877F2",
+        },
+    ]
+
+
+def _build_disease_database() -> Dict[str, Dict[str, Any]]:
+    """Build indexed dictionary of diseases from crop_catalog.json and PlantVillage classes."""
+    db: Dict[str, Dict[str, Any]] = {}
+
+    if DATA_FILE.exists():
+        try:
+            with open(DATA_FILE, "r", encoding="utf-8") as f:
+                crops = json.load(f)
+
+            for crop in crops:
+                cname = crop.get("name", "")
+                cid = crop.get("id", "")
+                pd = crop.get("pest_disease", {})
+
+                for d in pd.get("diseases", []):
+                    dname = d.get("name", "")
+                    clean_d = _clean_text(dname)
+                    key = f"{cid}___{clean_d}".lower().replace(" ", "_")
+
+                    symptoms = d.get("symptoms", "")
+                    if isinstance(symptoms, str):
+                        symptoms_list = [s.strip() for s in symptoms.split(";") if s.strip()] or [symptoms]
+                    else:
+                        symptoms_list = symptoms or ["Foliar spots, discoloration, or tissue breakdown on plant leaves."]
+
+                    control_text = d.get("control", "")
+                    chem_match = re.search(r"spray\s+([^;\.]+)", control_text, re.IGNORECASE)
+                    chemical = control_text
+                    organic = ""
+                    if "resistant" in control_text.lower():
+                        organic += " Use certified disease-resistant crop varieties."
+
+                    db[key] = {
+                        "id": key,
+                        "crop": cname,
+                        "crop_id": cid,
+                        "disease": dname,
+                        "clean_disease": clean_d,
+                        "type": "disease",
+                        "symptoms": symptoms_list,
+                        "treatment": {
+                            "chemical": chemical,
+                            "organic": organic,
+                            "prevention": [
+                                "Follow strict 2 to 3 year crop rotation away from host plants",
+                                "Maintain optimal plant spacing for maximum sunlight and aeration",
+                                "Avoid late evening overhead irrigation to keep leaf canopy dry",
+                                "Collect and destroy severely infected plant debris from the field",
+                            ],
+                        },
+                        "videos": _generate_videos(cname, clean_d),
+                    }
+
+                for p in pd.get("pests", []):
+                    pname = p.get("name", "")
+                    clean_p = _clean_text(pname)
+                    key = f"{cid}___{clean_p}".lower().replace(" ", "_")
+
+                    symptoms = p.get("symptoms", "")
+                    if isinstance(symptoms, str):
+                        symptoms_list = [s.strip() for s in symptoms.split(";") if s.strip()] or [symptoms]
+                    else:
+                        symptoms_list = symptoms or ["Insect feeding damage, leaf curling, or holes in vegetative parts."]
+
+                    control_text = p.get("control", "")
+                    db[key] = {
+                        "id": key,
+                        "crop": cname,
+                        "crop_id": cid,
+                        "disease": pname,
+                        "clean_disease": clean_p,
+                        "type": "pest",
+                        "symptoms": symptoms_list,
+                        "treatment": {
+                            "chemical": control_text,
+                            "organic": "",
+                            "prevention": [
+                                "Install pheromone traps early in the season for pest scouting",
+                                "Deep summer ploughing to expose pupae to scorching sunlight and predators",
+                                "Conserve beneficial natural predators like ladybird beetles and spiders",
+                                "Avoid excessive nitrogen application which attracts sucking pests",
+                            ],
+                        },
+                        "videos": _generate_videos(cname, clean_p),
+                    }
+        except Exception as e:
+            print("Error loading crop catalog for disease DB:", e)
+
+    # Standard PlantVillage models mapping
+    pv_standards = {
+        "tomato___early_blight": ("Tomato", "Early Blight (Alternaria solani)", [
+            "Concentric target-board rings on older, lower leaves",
+            "Yellow halo surrounding each circular necrotic leaf spot",
+            "Lower leaves turn brown, wither, and drop prematurely"
+        ], "Spray Copper Oxychloride 50 WP @ 2.5 g/L or Mancozeb 75 WP @ 2 g/L at 7–10 day intervals.", "Neem oil spray (5 ml/L) combined with removal and burning of lower infected leaves."),
+        "tomato___late_blight": ("Tomato", "Late Blight (Phytophthora infestans)", [
+            "Large water-soaked dark brown/black lesions on leaves and stems",
+            "White fungal mold on leaf undersides in humid or foggy conditions",
+            "Rapid collapse of foliage and dark firm rot on tomato fruits"
+        ], "Spray Metalaxyl 8% + Mancozeb 64% WP (Ridomil MZ @ 2 g/L) or Cymoxanil + Mancozeb @ 2 g/L.", "Apply copper hydroxide organic sprays and immediately pull out and destroy infected vines."),
+        "tomato___healthy": ("Tomato", "Healthy Plant (No Disease Detected)", [
+            "Vibrant green leaves with no necrotic spots, chlorosis, or powder",
+            "Sturdy upright stems and normal foliage canopy",
+            "No pest feeding marks or viral curling"
+        ], "No chemical treatment required.", "Continue preventive neem oil application every 14 days and balanced bio-fertilizers."),
+        "potato___early_blight": ("Potato", "Early Blight (Alternaria solani)", [
+            "Small dark brown spots enlarging into concentric rings on lower leaves",
+            "Yellow halo around leaf lesions and premature defoliation",
+            "Depressed brown corky lesions on tuber skin"
+        ], "Spray Chlorothalonil 75 WP @ 2 g/L or Mancozeb 75 WP @ 2.5 g/L.", "Foliar spray of Trichoderma viride @ 5 g/L; avoid night sprinkler irrigation."),
+        "potato___late_blight": ("Potato", "Late Blight (Phytophthora infestans)", [
+            "Water-soaked pale to dark green lesions turning brown-black",
+            "White fungal downy growth on leaf undersides under high humidity",
+            "Rapid blight spread and foul odor in field"
+        ], "Prophylactic spray of Mancozeb @ 2.5 g/L; curative spray of Dimethomorph 50 WP @ 1 g/L.", "Plant certified blight-resistant seed tubers and earth up ridges well."),
+        "apple___apple_scab": ("Apple", "Apple Scab (Venturia inaequalis)", [
+            "Dull olive-green velvety spots on leaves turning brown and scabby",
+            "Corky, cracked, deformed patches on apple fruit surface"
+        ], "Spray Difenoconazole 25 EC @ 0.5 ml/L or Captan 50 WP @ 2 g/L at petal fall.", "Apply 5% urea spray on fallen leaves in autumn to accelerate leaf decomposition."),
+        "grape___black_rot": ("Grapes", "Black Rot (Guignardia bidwellii)", [
+            "Small circular reddish-brown leaf spots with black fruiting specks",
+            "Berries shrivel into hard, black, wrinkled mummies hanging on vine"
+        ], "Spray Myclobutanil 10 WP @ 1 g/L or Mancozeb 75 WP @ 2 g/L.", "Prune infected canes and remove all mummified grape clusters from vineyard."),
+    }
+
+    for key, (crop, disease, symptoms, chem, org) in pv_standards.items():
+        if key not in db:
+            clean_d = _clean_text(disease)
+            db[key] = {
+                "id": key,
+                "crop": crop,
+                "crop_id": crop.lower(),
+                "disease": disease,
+                "clean_disease": clean_d,
+                "type": "disease",
+                "symptoms": symptoms,
+                "treatment": {
+                    "chemical": chem,
+                    "organic": org,
+                    "prevention": [
+                        "Follow recommended plant spacing for maximum sunlight penetration",
+                        "Use drip irrigation to prevent splash dispersal of fungal spores",
+                        "Apply balanced organic compost and certified disease-free seeds",
+                        "Sanitize pruners and tools between rows",
+                    ],
+                },
+                "videos": _generate_videos(crop, clean_d),
+            }
+
+    return db
+
+
+DISEASE_DB = _build_disease_database()
+
+
+class SymptomQuery(BaseModel):
+    crop: Optional[str] = Field(default="", description="Crop name if known")
+    description: str = Field(min_length=2, max_length=2000, description="Symptoms in farmer's words")
+    language: Optional[str] = "English"
+
+
+def _map_symptom_to_disease(symptom_key: str, crop_hint: str = "") -> Optional[Dict[str, Any]]:
+    clean_crop = (crop_hint or "").lower().strip()
+
+    # 1. If crop is specified, search in that crop's diseases
+    if clean_crop:
+        for item in DISEASE_DB.values():
+            if clean_crop in item["crop"].lower() or clean_crop in item["crop_id"].lower():
+                dname = item["disease"].lower()
+                if symptom_key == "healthy":
+                    return {
+                        "disease": f"Healthy {item['crop']} Plant (No Disease Detected)",
+                        "crop": item["crop"],
+                        "symptoms": ["Vibrant green leaves with no necrotic spots, chlorosis, or powder.", "Sturdy upright stems and healthy foliage canopy."],
+                        "treatment": {
+                            "chemical": "No chemical treatment required.",
+                            "organic": "Maintain standard preventive neem oil spray every 14 days and bio-fertilizer schedule.",
+                            "prevention": ["Ensure balanced irrigation and proper plant spacing for good airflow."],
+                        },
+                        "videos": _generate_videos(item["crop"], "Healthy Plant Care"),
+                    }
+                elif symptom_key in dname or (symptom_key == "early_blight" and "blight" in dname) or (symptom_key == "rust" and "rust" in dname) or (symptom_key == "powdery_mildew" and "mildew" in dname):
+                    return item
+        # If no exact symptom match for this crop, return the primary disease of this crop
+        for item in DISEASE_DB.values():
+            if clean_crop in item["crop"].lower():
+                return item
+
+    # 2. If no crop specified, map symptom_key to standard primary commercial disease
+    primary_mappings = {
+        "healthy": "tomato___healthy",
+        "early_blight": "tomato___early_blight",
+        "late_blight": "tomato___late_blight",
+        "powdery_mildew": "grapes___powdery_mildew",
+        "rust": "wheat___yellow_/_brown_rust",
+        "mosaic": "soybean___yellow_mosaic_virus",
+        "leaf_spot": "tomato___early_blight",
+    }
+    target_key = primary_mappings.get(symptom_key, "tomato___early_blight")
+    if target_key in DISEASE_DB:
+        return DISEASE_DB[target_key]
+
+    for k, v in DISEASE_DB.items():
+        if symptom_key in k:
+            return v
+    return list(DISEASE_DB.values())[0]
+
+
+def _crop_matches(candidate: str, crop: str) -> bool:
+    aliases = {"rice (paddy)": "rice", "paddy": "rice", "grapes": "grape"}
+    candidate_key = aliases.get(candidate.lower().strip(), candidate.lower().strip())
+    crop_key = aliases.get(crop.lower().strip(), crop.lower().strip())
+    return not crop_key or crop_key in candidate_key or candidate_key in crop_key
+
+
+def _match_disease_label(label: str, crop_hint: str = "") -> Optional[Dict[str, Any]]:
+    normalized = re.sub(r"[^a-z0-9]+", " ", label.lower()).strip()
+    if not normalized:
+        return None
+    candidates = [item for item in DISEASE_DB.values() if _crop_matches(item["crop"], crop_hint)]
+    if not candidates:
+        candidates = list(DISEASE_DB.values())
+    best_item = None
+    best_score = 0.0
+    for item in candidates:
+        disease_name = re.sub(r"[^a-z0-9]+", " ", _clean_text(item["disease"]).lower()).strip()
+        crop_name = re.sub(r"[^a-z0-9]+", " ", item["crop"].lower()).strip()
+        combined = f"{crop_name} {disease_name}"
+        score = max(
+            SequenceMatcher(None, normalized, combined).ratio(),
+            SequenceMatcher(None, normalized, disease_name).ratio(),
+        )
+        label_tokens = set(normalized.split())
+        candidate_tokens = set(combined.split())
+        if label_tokens and label_tokens <= candidate_tokens:
+            score = max(score, 0.82)
+        if score > best_score:
+            best_score, best_item = score, item
+    return best_item if best_score >= 0.52 else None
+
+
+def _disease_candidates(crop: str = "", description: str = "", limit: int = 48) -> List[Dict[str, str]]:
+    query_tokens = set(re.findall(r"[a-z]{3,}", description.lower()))
+    scored = []
+    for item in DISEASE_DB.values():
+        if crop and not _crop_matches(item["crop"], crop):
+            continue
+        searchable = " ".join([item["crop"], item["disease"], *item.get("symptoms", [])]).lower()
+        overlap = len(query_tokens & set(re.findall(r"[a-z]{3,}", searchable)))
+        scored.append((overlap, item))
+    if not scored and crop:
+        return _disease_candidates("", description, limit)
+    scored.sort(key=lambda entry: entry[0], reverse=True)
+    return [
+        {"crop": item["crop"], "disease": item["disease"], "symptoms": "; ".join(item.get("symptoms", [])[:3])}
+        for _, item in scored[:limit]
+    ]
+
+
+def _safe_photo_treatment(item: Dict[str, Any]) -> Dict[str, Any]:
+    treatment = dict(item.get("treatment") or {})
+    healthy = "healthy" in str(item.get("disease", "")).lower()
+    if healthy:
+        treatment["chemical"] = "No disease treatment is indicated for a healthy-looking plant. Do not spray medicine preventively unless a local agronomist identifies a specific need."
+        treatment["organic"] = "Continue normal crop care, balanced irrigation, and regular scouting."
+    else:
+        treatment["chemical"] = treatment.get("chemical") or "No crop-specific medicine is listed in this guide. Confirm the diagnosis with your KVK before treatment."
+        treatment["organic"] = treatment.get("organic") or "No crop-specific biological treatment is listed. Use sanitation and monitoring while you seek local advice."
+    treatment["safety_note"] = "The diagnosis is an AI screening result. Confirm the disease and that any product is currently registered for this crop and problem. Follow the product label, protective equipment, and pre-harvest interval."
+    return treatment
+
+
+async def _ollama_vision_classify(contents: bytes, crop: str, language: str = "English", farmer_answers: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Classify a leaf with an installed Ollama vision model, grounded in the crop disease catalog."""
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            tags = await client.get(f"{OLLAMA_BASE_URL}/api/tags")
+        if tags.status_code != 200:
+            return None
+        installed = [entry.get("name", "") for entry in tags.json().get("models", [])]
+        known_vision = ("qwen2.5vl", "qwen2.5-vl", "llava", "llama3.2-vision", "minicpm-v", "gemma3", "moondream", "granite3.2-vision")
+        vision_model = next((name for name in installed if name.lower() == OLLAMA_VISION_MODEL.lower()), None)
+        vision_model = vision_model or next((name for name in installed if any(key in name.lower() for key in known_vision)), None)
+        if not vision_model:
+            return None
+
+        image = Image.open(io.BytesIO(contents)).convert("RGB")
+        image.thumbnail((1280, 1280))
+        image_buffer = io.BytesIO()
+        image.save(image_buffer, format="JPEG", quality=88, optimize=True)
+        image_base64 = base64.b64encode(image_buffer.getvalue()).decode("ascii")
+        candidates = _disease_candidates(crop)
+        allowed_names = list(dict.fromkeys(f"{entry['crop']} — {entry['disease']}" for entry in candidates))
+        answer_language = language if language in {"English", "Marathi", "Hindi"} else "English"
+        prompt = (
+            "First describe visible evidence, then give a cautious differential. Do not infer from filename. "
+            "Use the farmer-selected crop as the crop identity when supplied; never silently substitute another crop. "
+            "Identify the visible plant_part (leaf, fruit, stem, root, or unclear) and image_quality_status (good, blurry, too_dark, too_far, or unclear). "
+            "Only diagnose symptoms visible on that plant part: do not diagnose root nematodes from fruit/leaf images, and do not diagnose leaf-only viruses from fruit-only images. "
+            "Return one JSON object only with keys: is_plant (boolean), crop (string), plant_part (string), image_quality_status (string), "
+            "disease (string or 'uncertain'), confidence (number from 0 to 1, conservative), visual_signs (array of short objective observations), "
+            "alternative_diseases (array of strings), explanation (string). Do not give pesticide names or doses. "
+            "If the photo is unclear, not a leaf, or evidence is insufficient, set disease to 'uncertain' and confidence below 0.55. "
+            f"Write explanation and visual_signs in {answer_language}. Farmer-selected crop: {crop or 'not specified'}. "
+            f"Farmer observations (context only; do not treat as visual evidence): {json.dumps(farmer_answers or {}, ensure_ascii=False)}. "
+            f"Candidate disease records: {json.dumps(allowed_names, ensure_ascii=False)}"
+        )
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.post(
+                f"{OLLAMA_BASE_URL}/api/chat",
+                json={
+                    "model": vision_model,
+                    "stream": False,
+                    "format": "json",
+                    "messages": [{"role": "user", "content": prompt, "images": [image_base64]}],
+                    "options": {"temperature": 0.1},
+                },
+            )
+        if response.status_code != 200:
+            return None
+        content = response.json().get("message", {}).get("content", "")
+        parsed = json.loads(content)
+        parsed["model"] = vision_model
+        return parsed
+    except Exception as error:
+        print("Ollama vision diagnosis error:", error)
+        return None
+
+
+@router.post("/analyze")
+async def analyze_leaf(
+    file: UploadFile = File(...),
+    crop: Optional[str] = Form(""),
+    language: Optional[str] = Form("English"),
+    farmer_answers: Optional[str] = Form("{}"),
+):
+    """Diagnose a crop leaf image with Ollama vision, then a configured image classifier."""
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Empty file uploaded")
+    if len(contents) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Image must be smaller than 12 MB")
+    try:
+        with Image.open(io.BytesIO(contents)) as image:
+            image.verify()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Please upload a valid leaf photo (JPEG, PNG, or WebP).")
+
+    try:
+        answers = json.loads(farmer_answers or "{}")
+    except (TypeError, json.JSONDecodeError):
+        answers = {}
+    vision = await _ollama_vision_classify(contents, crop or "", language or "English", answers)
+    if vision:
+        confidence = vision.get("confidence", 0)
+        try:
+            confidence = float(confidence)
+            confidence = confidence * 100 if confidence <= 1 else confidence
+        except (TypeError, ValueError):
+            confidence = 0
+        disease_label = str(vision.get("disease", "")).strip()
+        if not vision.get("is_plant"):
+            return {
+                "found": False, "status": "not_plant", "message": "This image does not look like a crop leaf.",
+                "explanation": vision.get("explanation", "Please upload a clear photo of one affected leaf."),
+                "guidance": ["Photograph one leaf in daylight, with the affected area in focus.", "Include the whole leaf and avoid filters or strong shadows."],
+                "detectedVia": f"Ollama vision · {vision['model']}",
+            }
+        if not disease_label or disease_label.lower() in {"uncertain", "unknown", "none"} or confidence < 70 or vision.get("image_quality_status") in {"blurry", "too_dark", "too_far", "unclear"}:
+            return {
+                "found": False, "status": "uncertain", "message": "The photo does not provide enough evidence for a reliable diagnosis.",
+                "explanation": vision.get("explanation", "The image model could not confidently match visible signs to the crop disease catalog."),
+                "observations": vision.get("visual_signs", []),
+                "crop": crop or vision.get("crop", ""), "plant_part": vision.get("plant_part", "unclear"),
+                "image_quality_status": vision.get("image_quality_status", "unclear"),
+                "suggestions": vision.get("alternative_diseases", []),
+                "guidance": ["Take a sharp photo of the affected leaf and its underside in daylight.", "Select the crop name and describe when symptoms began.", "Ask a local KVK or agriculture officer to confirm before spraying."],
+                "detectedVia": f"Ollama vision · {vision['model']}",
+            }
+        matched = _match_disease_label(disease_label, crop or str(vision.get("crop", "")))
+        if not matched:
+            return {
+                "found": False, "status": "uncertain", "message": "The visual model found a possible issue, but it did not match our verified crop guide.",
+                "explanation": vision.get("explanation", "We cannot safely map this result to a known crop disease."),
+                "observations": vision.get("visual_signs", []),
+                "guidance": ["Share the crop name and a clear photo with your local KVK/agriculture officer.", "Do not apply a pesticide based only on this result."],
+                "detectedVia": f"Ollama vision · {vision['model']}",
+            }
+        disease_name = matched["disease"].lower()
+        healthy = "healthy" in disease_name
+        return {
+            "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
+            "confidence": round(min(confidence, 95), 1), "severity": "None" if healthy else "Needs field confirmation",
+            "plant_part": vision.get("plant_part", "unclear"), "image_quality_status": vision.get("image_quality_status", "unclear"),
+            "symptoms": matched.get("symptoms", []), "observations": vision.get("visual_signs", []),
+            "explanation": vision.get("explanation", ""), "treatment": _safe_photo_treatment(matched),
+            "videos": matched.get("videos", []), "detectedVia": f"Ollama vision · {vision['model']}",
+            "alternatives": vision.get("alternative_diseases", []),
+        }
+
+    # Optional external image classifier. Map class labels carefully; never use the upload filename as a diagnosis.
+    if HF_TOKEN:
+        try:
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                response = await client.post(
+                    "https://api-inference.huggingface.co/models/linkanjarad/mobilenet_v2_1.0_224-plant-disease-identification",
+                    headers=get_hf_headers(), content=contents,
+                )
+            data = response.json() if response.status_code == 200 else None
+            if isinstance(data, list) and data:
+                best = max((item for item in data if isinstance(item, dict)), key=lambda item: float(item.get("score", 0)), default=None)
+                if best and float(best.get("score", 0)) >= 0.7:
+                    matched = _match_disease_label(str(best.get("label", "")), crop or "")
+                    if matched:
+                        confidence = round(float(best["score"]) * 100, 1)
+                        return {
+                            "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
+                            "confidence": confidence, "severity": "Needs field confirmation", "symptoms": matched.get("symptoms", []),
+                            "treatment": _safe_photo_treatment(matched), "videos": matched.get("videos", []),
+                            "detectedVia": "Plant disease image classifier (Hugging Face)",
+                        }
+        except Exception as error:
+            print("External image classifier error:", error)
+
+    return {
+        "found": False, "status": "vision_model_unavailable",
+        "message": "No image-capable disease model is available to inspect this photo.",
+        "explanation": f"No supported image model is installed in Ollama yet. This app is configured to use {OLLAMA_VISION_MODEL} for leaf photos.",
+        "guidance": [f"Finish installing the configured vision model with `ollama pull {OLLAMA_VISION_MODEL}`, then retry.", "Or describe the crop and visible symptoms in the symptom tab.", "Do not use a color-only result to decide what to spray."],
+        "detectedVia": "No image model available",
+    }
+
+
+@router.post("/diagnose-text")
+async def diagnose_by_symptoms(payload: SymptomQuery):
+    """Use Ollama to compare farmer-described symptoms with crop-specific disease records."""
+    description = payload.description.strip()
+    if len(description) < 8:
+        return {
+            "found": False, "status": "unidentified", "message": "Please add a little more detail about what you see.",
+            "guidance": ["Mention the crop, affected plant part, spot/powder/colour, and when it started.", "A clear photo can improve identification."],
+        }
+    candidates = _disease_candidates(payload.crop or "", description, limit=36)
+    language = payload.language if payload.language in {"English", "Marathi", "Hindi"} else "English"
+    prompt = (
+        "Compare the farmer's description with the candidate crop disease records. Do not assume every symptom means a disease. "
+        "Return a JSON object only: crop, disease (copy one candidate name exactly or 'uncertain'), confidence (0 to 1, conservative), "
+        "matching_signs (array), explanation (short). If evidence is weak, choose uncertain and confidence below 0.55. "
+        "Do not recommend a pesticide or dose. Keep disease and crop names exactly as in the selected catalog record. "
+        f"Write matching_signs and explanation in {language}. Farmer crop: {payload.crop or 'not specified'}. "
+        f"Farmer description: {description}\nCandidate records: {json.dumps(candidates, ensure_ascii=False)}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            response = await client.post(
+                f"{OLLAMA_BASE_URL}/api/chat",
+                json={
+                    "model": OLLAMA_MODEL, "stream": False, "format": "json",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "options": {"temperature": 0.1},
+                },
+            )
+        if response.status_code == 200:
+            parsed = json.loads(response.json().get("message", {}).get("content", "{}"))
+            confidence = float(parsed.get("confidence", 0))
+            confidence = confidence * 100 if confidence <= 1 else confidence
+            label = str(parsed.get("disease", ""))
+            matched = _match_disease_label(label, payload.crop or str(parsed.get("crop", "")))
+            if matched and confidence >= 65:
+                healthy = "healthy" in matched["disease"].lower()
+                return {
+                    "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
+                    "confidence": round(min(confidence, 95), 1), "severity": "None" if healthy else "Needs field confirmation",
+                    "symptoms": matched.get("symptoms", []), "observations": parsed.get("matching_signs", []),
+                    "explanation": parsed.get("explanation", ""), "treatment": _safe_photo_treatment(matched),
+                    "videos": matched.get("videos", []), "detectedVia": f"Ollama symptom reasoning · {OLLAMA_MODEL}",
+                }
+            return {
+                "found": False, "status": "uncertain", "message": "These symptoms are not enough to identify one disease reliably.",
+                "explanation": parsed.get("explanation", "More field details or a clear photo are needed."),
+                "observations": parsed.get("matching_signs", []),
+                "guidance": ["Tell us the crop and whether symptoms are on old or new leaves.", "Describe the colour and shape of marks and how quickly they spread.", "Ask a local KVK/agriculture officer to confirm before spraying."],
+                "detectedVia": f"Ollama symptom reasoning · {OLLAMA_MODEL}",
+            }
+    except Exception as error:
+        print("Ollama symptom diagnosis error:", error)
+
+    return {
+        "found": False, "status": "model_unavailable", "message": "The AI diagnosis model is not reachable right now.",
+        "explanation": "Please retry when the Ollama service is online, or use the crop guide and ask a local KVK/agriculture officer.",
+        "guidance": ["Check that Ollama is running and the selected model is installed.", "Do not apply a pesticide based only on a symptom guess."],
+    }
+
+
+@router.get("/search")
+async def search_disease_directly(query: str = Query(..., min_length=2)):
+    """
+    Search for a disease directly by name (e.g. 'Early Blight', 'Bollworm', 'Blast', 'Rust', 'Powdery Mildew').
+    Returns exact disease information, medicine, and YouTube/Instagram/Facebook videos.
+    """
+    q = query.lower().strip()
+    words = re.findall(r"[a-z0-9]+", q)
+
+    matches = []
+    for item in DISEASE_DB.values():
+        d_lower = item["disease"].lower()
+        c_lower = item["crop"].lower()
+
+        if all(w in d_lower or w in c_lower for w in words):
+            matches.append(item)
+
+    if not matches:
+        return {
+            "found": False,
+            "status": "not_found",
+            "query": query,
+            "message": f"No disease found matching '{query}'.",
+            "suggestions": [
+                "Check for spelling variations (e.g., Blight, Rust, Smut, Wilt, Mildew, Borer).",
+                "Try searching by the crop name (e.g., 'Tomato', 'Cotton', 'Wheat', 'Rice').",
+                "Or describe the symptoms in the 'Describe Symptoms' tab.",
+            ],
+        }
+
+    # Return top matched disease with full details
+    top = matches[0]
+    return {
+        "found": True,
+        "status": "identified",
+        "disease": top["disease"],
+        "crop": top["crop"],
+        "confidence": 98.0,
+        "severity": "Moderate",
+        "symptoms": top["symptoms"],
+        "treatment": top["treatment"],
+        "videos": top["videos"],
+        "otherMatches": [f"{m['crop']} - {m['disease']}" for m in matches[1:5]],
+        "detectedVia": "Direct Agricultural Database Lookup",
+    }
+
+
+@router.get("/list")
+async def list_common_diseases():
+    """Returns top common diseases grouped by crop for quick suggestions."""
+    grouped: Dict[str, List[str]] = {}
+    for item in DISEASE_DB.values():
+        crop = item["crop"]
+        grouped.setdefault(crop, []).append(item["clean_disease"])
+
+    sample_crops = [
+        {"crop": c, "diseases": list(dict.fromkeys(diseases))[:4]}
+        for c, diseases in list(grouped.items())[:12]
+    ]
+    return {"total_diseases": len(DISEASE_DB), "crops": sample_crops}

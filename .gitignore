@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+backend/venv/
+backend/__pycache__/
+*.pyc
+
+# Environment files and API keys (CRITICAL: never commit secrets)
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+# Runtime farmer profiles contain private account data.
+backend/data/farmers.json
+**/.auth_secret
+frontend web/.env
+frontend web/.env.*
+!frontend web/.env.example
+
+# Build artifacts
+dist/
+build/
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/

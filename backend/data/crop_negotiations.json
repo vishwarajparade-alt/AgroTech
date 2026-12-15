@@ -1,0 +1,584 @@
+{
+  "b_loc_1_9876543210": {
+    "buyerId": "b_loc_1",
+    "buyerName": "Sahyadri Agro Traders",
+    "farmerPhone": "9876543210",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Sahyadri Agro Traders",
+        "text": "Namaste! This is Suresh Deshmukh from Sahyadri Agro Traders. We are actively procuring quality Soybean, Wheat, Gram. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-10-25T17:31:09.239432+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_8710284f",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "We have 40 quintals ready for dispatch. Can you offer ₹4,960?",
+        "proposedPrice": 4960.0,
+        "timestamp": "2026-10-25T17:31:09.241035+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_3d7da98a",
+        "sender": "buyer",
+        "senderName": "Sahyadri Agro Traders",
+        "text": "We reviewed your offer of ₹4,960/quintal for Soybean. Subject to visual moisture & quality check matching your media, we are happy to ACCEPT your rate! Please schedule dispatch or collection via +91 98220 14820.",
+        "timestamp": "2026-10-25T17:31:09.241058+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_35fcb160",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "Clean golden yellow pods, sun-dried",
+        "media": {
+          "type": "image",
+          "url": "/static/buyer_uploads/crop_b_loc_1_10a31dde.jpg",
+          "filename": "harvest_sample.jpg",
+          "crop": "Soybean",
+          "quantity": "40 quintals"
+        },
+        "timestamp": "2026-10-25T17:31:09.242493+00:00"
+      },
+      {
+        "id": "msg_bc01c3f7",
+        "sender": "buyer",
+        "senderName": "Sahyadri Agro Traders",
+        "text": "Thank you for sharing the Soybean image! Our local APMC grading team has inspected the sample visuals. Clean, uniform lots are prioritized for spot payment at ₹4,950 / quintal.",
+        "timestamp": "2026-10-25T17:31:09.242498+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "accepted",
+      "currentPrice": 4950,
+      "unit": "quintal",
+      "confirmedPrice": 4960.0
+    }
+  },
+  "b_loc_solapur_1_9356896699": {
+    "buyerId": "b_loc_solapur_1",
+    "buyerName": "Solapur APMC Fruits & Agri Trade Center",
+    "farmerPhone": "9356896699",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Solapur APMC Fruits & Agri Trade Center",
+        "text": "Namaste! This is Pandurang Gaikwad (Trade Secretary) from Solapur APMC Fruits & Agri Trade Center. We are actively procuring quality Banana, Pomegranate, Grapes. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-11-06T10:06:56.270966+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_1313fd90",
+        "sender": "farmer",
+        "senderName": "Vishwaraj Parade",
+        "text": "hi",
+        "proposedPrice": null,
+        "timestamp": "2026-11-06T10:07:00.744237+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_581291e8",
+        "sender": "buyer",
+        "senderName": "Solapur APMC Fruits & Agri Trade Center",
+        "text": "Acknowledged! Pandurang Gaikwad (Trade Secretary) has received your query regarding Banana. Please attach photos/video of the harvested lot or seed moisture report so we can lock in the premium rate for you.",
+        "timestamp": "2026-11-06T10:07:00.744359+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "pending",
+      "currentPrice": 2100,
+      "unit": "quintal"
+    }
+  },
+  "b_exp_solapur_1_9876543210": {
+    "buyerId": "b_exp_solapur_1",
+    "buyerName": "Global Green Agro Exports (Gulf & Europe Desk)",
+    "farmerPhone": "9876543210",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Global Green Agro Exports (Gulf & Europe Desk)",
+        "text": "Namaste! This is Vikram Salunkhe (Chief Export Manager) from Global Green Agro Exports (Gulf & Europe Desk). We are actively procuring quality Banana, Pomegranate, Grapes. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-10T16:41:15.589099+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_086de758",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "gih",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T16:41:18.133383+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_97a9160b",
+        "sender": "buyer",
+        "senderName": "Global Green Agro Exports (Gulf & Europe Desk)",
+        "text": "Acknowledged! Vikram Salunkhe (Chief Export Manager) has received your query regarding Papaya. Please attach photos/video of the harvested lot or seed moisture report so we can lock in the premium rate for you.",
+        "timestamp": "2026-12-10T16:41:18.135075+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_d9fbe723",
+        "sender": "buyer",
+        "senderName": "Global Green Agro Exports (Gulf & Europe Desk)",
+        "contactPerson": "Vikram Salunkhe (Chief Export Manager)",
+        "text": "Hi",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T16:57:57.665590+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "in_discussion",
+      "currentPrice": 2900,
+      "unit": "quintal"
+    }
+  },
+  "b_exp_2_9876543210": {
+    "buyerId": "b_exp_2",
+    "buyerName": "Euro-Gulf Agro Commodities Overseas",
+    "farmerPhone": "9876543210",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Euro-Gulf Agro Commodities Overseas",
+        "text": "Namaste! This is Faisal Al-Hashmi / R. Kapoor from Euro-Gulf Agro Commodities Overseas. We are actively procuring quality Banana, Onion, Soybean. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-10T16:58:05.240471+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_34ebaf60",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "okay",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T16:58:08.806490+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_ec7dfe94",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "parade",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T16:58:33.032071+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_64c99d37",
+        "sender": "buyer",
+        "senderName": "Euro-Gulf Agro Commodities Overseas",
+        "contactPerson": "Faisal Al-Hashmi / R. Kapoor",
+        "text": "Fuck up",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T16:58:42.727777+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "in_discussion",
+      "currentPrice": 2650,
+      "unit": "quintal"
+    },
+    "farmerName": "Ramesh Patil",
+    "crop": "Papaya",
+    "quantity": "25 quintals"
+  },
+  "b_loc_solapur_1_9876543210": {
+    "buyerId": "b_loc_solapur_1",
+    "buyerName": "Solapur APMC Fruits & Agri Trade Center",
+    "farmerPhone": "9876543210",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Solapur APMC Fruits & Agri Trade Center",
+        "text": "Namaste! This is Pandurang Gaikwad (Trade Secretary) from Solapur APMC Fruits & Agri Trade Center. We are actively procuring quality Banana, Pomegranate, Grapes. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-10T16:59:15.762003+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_dfd2f02e",
+        "sender": "buyer",
+        "senderName": "Solapur APMC Fruits & Agri Trade Center",
+        "contactPerson": "Pandurang Gaikwad (Trade Secretary)",
+        "text": "Hi",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T16:59:31.655988+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_f771a515",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "what would be rate appropriate",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T17:01:47.000744+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "in_discussion",
+      "currentPrice": 2100,
+      "unit": "quintal"
+    },
+    "farmerName": "Ramesh Patil",
+    "crop": "Papaya",
+    "quantity": "25 quintals"
+  },
+  "b_loc_solapur_2_9876543210": {
+    "buyerId": "b_loc_solapur_2",
+    "buyerName": "Akluj & Pandharpur Shetkari Cooperative FPO",
+    "farmerPhone": "9876543210",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Akluj & Pandharpur Shetkari Cooperative FPO",
+        "text": "Namaste! This is Hanumant Shinde (FPO Director) from Akluj & Pandharpur Shetkari Cooperative FPO. We are actively procuring quality Banana, Pomegranate, Sugarcane. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-10T17:02:03.713533+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_25d6621b",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "Hi",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T17:02:06.132476+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_b81d9e34",
+        "sender": "buyer",
+        "senderName": "Akluj & Pandharpur Shetkari Cooperative FPO",
+        "contactPerson": "Hanumant Shinde (FPO Director)",
+        "text": "rate is too high no deal possible",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T17:02:28.360887+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_54281754",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "okay we can manage it at 1900",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T17:02:44.480161+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_d5e2d93c",
+        "sender": "buyer",
+        "senderName": "Akluj & Pandharpur Shetkari Cooperative FPO",
+        "contactPerson": "Hanumant Shinde (FPO Director)",
+        "text": "1900 is okay we can continue",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T17:03:00.076894+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_3d66025d",
+        "sender": "farmer",
+        "senderName": "Ramesh Patil",
+        "text": "done",
+        "proposedPrice": null,
+        "timestamp": "2026-12-10T17:03:04.072683+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_e5b9a066",
+        "sender": "buyer",
+        "senderName": "Akluj & Pandharpur Shetkari Cooperative FPO",
+        "contactPerson": "Hanumant Shinde (FPO Director)",
+        "text": "Offer ACCEPTED at ₹2,150/quintal! Please bring your harvest for electronic weighment & same-day payment.",
+        "proposedPrice": 2150,
+        "timestamp": "2026-12-10T17:13:10.612806+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "accepted",
+      "currentPrice": 2150,
+      "unit": "quintal",
+      "confirmedPrice": 2150
+    },
+    "farmerName": "Ramesh Patil",
+    "crop": "Papaya",
+    "quantity": "25 quintals"
+  },
+  "b_loc_solapur_2_9356896699": {
+    "buyerId": "b_loc_solapur_2",
+    "buyerName": "Akluj & Pandharpur Shetkari Cooperative FPO",
+    "farmerPhone": "9356896699",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Akluj & Pandharpur Shetkari Cooperative FPO",
+        "text": "Namaste! This is Hanumant Shinde (FPO Director) from Akluj & Pandharpur Shetkari Cooperative FPO. We are actively procuring quality Banana, Pomegranate, Sugarcane. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-11T03:56:35.928682+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "pending",
+      "currentPrice": 2150,
+      "unit": "quintal"
+    }
+  },
+  "b_loc_1_9356896699": {
+    "buyerId": "b_loc_1",
+    "buyerName": "Sahyadri Agro Traders & Mandi Yard",
+    "farmerPhone": "9356896699",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Sahyadri Agro Traders & Mandi Yard",
+        "text": "Namaste! This is Suresh Deshmukh from Sahyadri Agro Traders & Mandi Yard. We are actively procuring quality Soybean, Wheat, Gram. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-11T03:56:42.711132+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_12efaec7",
+        "sender": "farmer",
+        "senderName": "Vishwaraj Parade",
+        "text": "hi",
+        "proposedPrice": null,
+        "timestamp": "2026-12-11T03:57:40.494942+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_97c8a267",
+        "sender": "farmer",
+        "senderName": "Vishwaraj Parade",
+        "text": "I have around 3500kg banana",
+        "proposedPrice": null,
+        "timestamp": "2026-12-11T03:58:41.154399+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_3e212de0",
+        "sender": "farmer",
+        "senderName": "Vishwaraj Parade",
+        "text": "if you are inserted we can discus price",
+        "proposedPrice": null,
+        "timestamp": "2026-12-11T03:59:08.656683+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_d527ce8b",
+        "sender": "buyer",
+        "senderName": "Sahyadri Agro Traders & Mandi Yard",
+        "contactPerson": "Suresh Deshmukh",
+        "text": "We can offer ₹15/quintal for your Banana lot with spot payment.",
+        "proposedPrice": 15.0,
+        "timestamp": "2026-12-11T04:00:13.485036+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_f607c9a7",
+        "sender": "buyer",
+        "senderName": "Sahyadri Agro Traders & Mandi Yard",
+        "contactPerson": "Suresh Deshmukh",
+        "text": "kg",
+        "proposedPrice": null,
+        "timestamp": "2026-12-11T04:00:23.798331+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_db5074f5",
+        "sender": "farmer",
+        "senderName": "Vishwaraj Parade",
+        "text": "this is to low 19",
+        "proposedPrice": null,
+        "timestamp": "2026-12-11T04:00:49.835522+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_f3613e00",
+        "sender": "buyer",
+        "senderName": "Sahyadri Agro Traders & Mandi Yard",
+        "contactPerson": "Suresh Deshmukh",
+        "text": "ok",
+        "proposedPrice": null,
+        "timestamp": "2026-12-11T04:01:29.329388+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "counter_offered",
+      "currentPrice": 4950,
+      "unit": "quintal",
+      "counterPrice": 15.0
+    },
+    "farmerName": "Vishwaraj Parade",
+    "crop": "Banana",
+    "quantity": "25 quintals"
+  },
+  "b_loc_3_9356896699": {
+    "buyerId": "b_loc_3",
+    "buyerName": "Deccan Agro Warehousing & Mandi Mart",
+    "farmerPhone": "9356896699",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Deccan Agro Warehousing & Mandi Mart",
+        "text": "Namaste! This is Mahesh Shinde from Deccan Agro Warehousing & Mandi Mart. We are actively procuring quality Banana, Onion, Tomato. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-11T03:56:46.860732+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "pending",
+      "currentPrice": 2200,
+      "unit": "quintal"
+    }
+  },
+  "b_exp_solapur_1_9356896699": {
+    "buyerId": "b_exp_solapur_1",
+    "buyerName": "Global Green Agro Exports (Gulf & Europe Desk)",
+    "farmerPhone": "9356896699",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Global Green Agro Exports (Gulf & Europe Desk)",
+        "text": "Namaste! This is Vikram Salunkhe (Chief Export Manager) from Global Green Agro Exports (Gulf & Europe Desk). We are actively procuring quality Banana, Pomegranate, Grapes. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-11T03:56:53.534103+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "pending",
+      "currentPrice": 2900,
+      "unit": "quintal"
+    }
+  },
+  "b_exp_1_9356896699": {
+    "buyerId": "b_exp_1",
+    "buyerName": "Mahindra Agri & Global Exports Ltd.",
+    "farmerPhone": "9356896699",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Mahindra Agri & Global Exports Ltd.",
+        "text": "Namaste! This is Dr. Arvind Mehta (Procurement Lead) from Mahindra Agri & Global Exports Ltd.. We are actively procuring quality Soybean, Banana, Grapes. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-11T03:56:57.200636+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_ce5bd787",
+        "sender": "farmer",
+        "senderName": "Vishwaraj Parade",
+        "text": "egfdthgyk",
+        "proposedPrice": null,
+        "timestamp": "2026-12-11T08:18:53.614377+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_c785c076",
+        "sender": "farmer",
+        "senderName": "Vishwaraj Parade",
+        "text": "I am offering 25 quintals of Banana at ₹20000/quintal.",
+        "proposedPrice": 20000.0,
+        "timestamp": "2026-12-11T08:19:00.414018+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_5816134c",
+        "sender": "buyer",
+        "senderName": "Mahindra Agri & Global Exports Ltd.",
+        "contactPerson": "Dr. Arvind Mehta (Procurement Lead)",
+        "text": "dfgdghfhh'",
+        "proposedPrice": null,
+        "timestamp": "2026-12-11T08:19:23.631551+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_43dd7db6",
+        "sender": "buyer",
+        "senderName": "Mahindra Agri & Global Exports Ltd.",
+        "contactPerson": "Dr. Arvind Mehta (Procurement Lead)",
+        "text": "hfhjfh",
+        "proposedPrice": 15000.0,
+        "timestamp": "2026-12-11T08:19:35.793670+00:00",
+        "media": null
+      },
+      {
+        "id": "msg_e60f5d24",
+        "sender": "buyer",
+        "senderName": "Mahindra Agri & Global Exports Ltd.",
+        "contactPerson": "Dr. Arvind Mehta (Procurement Lead)",
+        "text": "Offer ACCEPTED at ₹20,000/quintal! Please bring your harvest for electronic weighment & same-day payment.",
+        "proposedPrice": 20000.0,
+        "timestamp": "2026-12-11T08:19:47.812980+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "accepted",
+      "currentPrice": 5350,
+      "unit": "quintal",
+      "farmerProposedPrice": 20000.0,
+      "counterPrice": 15000.0,
+      "confirmedPrice": 20000.0
+    },
+    "farmerName": "Vishwaraj Parade",
+    "crop": "Banana",
+    "quantity": "25 quintals"
+  },
+  "b_exp_2_9356896699": {
+    "buyerId": "b_exp_2",
+    "buyerName": "Euro-Gulf Agro Commodities Overseas",
+    "farmerPhone": "9356896699",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Euro-Gulf Agro Commodities Overseas",
+        "text": "Namaste! This is Faisal Al-Hashmi / R. Kapoor from Euro-Gulf Agro Commodities Overseas. We are actively procuring quality Banana, Onion, Soybean. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-11T03:57:01.331106+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "pending",
+      "currentPrice": 2650,
+      "unit": "quintal"
+    }
+  },
+  "b_exp_3_9356896699": {
+    "buyerId": "b_exp_3",
+    "buyerName": "Bharat Bio-Foods Export & Processing Corp.",
+    "farmerPhone": "9356896699",
+    "messages": [
+      {
+        "id": "msg_init",
+        "sender": "buyer",
+        "senderName": "Bharat Bio-Foods Export & Processing Corp.",
+        "text": "Namaste! This is Pooja Deshmukh from Bharat Bio-Foods Export & Processing Corp.. We are actively procuring quality Banana, Organic Soybean, Cotton. Please upload your harvest photos/video, estimated quantity, and expected rate to receive our best confirmed quotation.",
+        "timestamp": "2026-12-11T03:57:04.276292+00:00",
+        "media": null
+      }
+    ],
+    "offer": {
+      "status": "pending",
+      "currentPrice": 2800,
+      "unit": "quintal"
+    }
+  }
+}

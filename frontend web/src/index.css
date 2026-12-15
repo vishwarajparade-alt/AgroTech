@@ -1,0 +1,585 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --app-bg: #FFF9EF;
+  --app-surface: #FFFFFF;
+  --app-tint: #ECEAFB;
+  --app-primary: #2E2A6B;
+  --app-primary-dark: #1B1840;
+  --app-primary-bright: #5B4FD6;
+  --app-accent: #F4A81D;
+  --app-accent-2: #E4572E;
+  --app-accent-strong: #D88908;
+  --app-text: #1B1840;
+  --app-muted: #6B6990;
+  --app-border: #E2E0F2;
+  --app-info: #2785A6;
+  --app-success: #2BB673;
+  --app-warning: #F4A81D;
+  --app-danger: #D64545;
+  --app-danger-soft: #FCE8E7;
+  --app-violet: #8B7CF6;
+  --app-on-brand: #FFFFFF;
+  --app-shadow: 27 24 64;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --app-bg: #0B0B0D;
+  --app-surface: #141417;
+  --app-tint: #1E1E22;
+  --app-primary: #B7B0FF;
+  --app-primary-dark: #D8D4FF;
+  --app-primary-bright: #8175F2;
+  --app-accent: #FFC34F;
+  --app-accent-2: #FF8061;
+  --app-accent-strong: #FFD579;
+  --app-text: #F5F2FF;
+  --app-muted: #B3AECC;
+  --app-border: #2B2B30;
+  --app-info: #69C5E4;
+  --app-success: #5BE09C;
+  --app-warning: #FFC34F;
+  --app-danger: #FF7777;
+  --app-danger-soft: #482C46;
+  --app-violet: #A99FFF;
+  --app-on-brand: #FFFFFF;
+  --app-shadow: 0 0 0;
+}
+
+@theme inline {
+  --font-display: "Plus Jakarta Sans", "Noto Sans Devanagari", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Inter", "Noto Sans Devanagari", ui-sans-serif, system-ui, sans-serif;
+  --color-emerald: var(--app-primary);
+  --color-forest: var(--app-primary-dark);
+  --color-agri: var(--app-primary);
+  --color-lime: var(--app-accent);
+  --color-earth: var(--app-accent);
+  --color-olive: var(--app-primary-bright);
+  --color-wheat: var(--app-accent);
+  --color-sky: var(--app-info);
+  --color-danger: var(--app-danger);
+  --color-success: var(--app-success);
+  --color-info: var(--app-info);
+  --color-muted: var(--app-muted);
+  --color-beige: var(--app-surface);
+  --color-soil: var(--app-bg);
+  --color-mistgreen: var(--app-tint);
+  --color-cream: var(--app-bg);
+  --color-ink: var(--app-text);
+  --color-ink-soft: var(--app-muted);
+  --color-primary: var(--app-primary);
+  --color-primary-dark: var(--app-primary-dark);
+  --color-accent: var(--app-accent);
+  --color-accent-2: var(--app-accent-2);
+  --color-accent-strong: var(--app-accent-strong);
+  --color-surface: var(--app-surface);
+  --color-border: var(--app-border);
+  --shadow-glow: 0 0 0 1px color-mix(in srgb, var(--app-accent) 34%, transparent);
+  --shadow-card: 0 8px 28px rgb(var(--app-shadow) / 0.09);
+  --shadow-pop: 0 18px 44px rgb(var(--app-shadow) / 0.16);
+}
+
+@layer base {
+  html { scroll-behavior: smooth; background: var(--app-bg); }
+  body {
+    min-height: 100vh;
+    font-family: var(--font-body);
+    color: var(--app-text);
+    background: var(--app-bg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  h1, h2, h3, h4, .font-display { font-family: var(--font-display); }
+  ::selection { background: color-mix(in srgb, var(--app-accent) 35%, transparent); color: var(--app-text); }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: var(--app-bg); }
+  ::-webkit-scrollbar-thumb { background: var(--app-border); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--app-primary-bright); }
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea {
+    min-height: 44px;
+    border-radius: 10px;
+    color: var(--app-text);
+    background-color: var(--app-surface);
+    border-color: var(--app-border);
+  }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--app-primary); }
+  input::placeholder, textarea::placeholder { color: var(--app-muted); opacity: 1; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 2px;
+  }
+  button, a { transition-duration: 180ms; }
+  button:not(:disabled) { transition-property: transform, box-shadow, color, background-color, border-color; }
+  button:not(:disabled):active { transform: translateY(1px) scale(0.97); }
+}
+
+@layer utilities {
+  .bg-app {
+    background:
+      radial-gradient(720px 480px at 88% 0%, color-mix(in srgb, var(--app-primary-bright) 8%, transparent), transparent 72%),
+      var(--app-bg);
+  }
+  .app-topbar {
+    background: color-mix(in srgb, var(--app-surface) 88%, transparent);
+    border-color: var(--app-border);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+  .glass, .glass-strong {
+    background: var(--app-surface);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--app-border);
+    box-shadow: var(--shadow-card);
+    transition: transform 220ms cubic-bezier(.2,.8,.2,1), box-shadow 220ms ease, background-color 180ms ease, border-color 180ms ease;
+  }
+  .glass:hover, .glass-strong:hover {
+    transform: translateY(-3px);
+    box-shadow: var(--shadow-pop);
+    background: color-mix(in srgb, var(--app-surface) 84%, var(--app-tint));
+    border-color: color-mix(in srgb, var(--app-primary) 30%, var(--app-border));
+  }
+  .glass-dark {
+    background: color-mix(in srgb, var(--app-primary-dark) 92%, var(--app-primary));
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid color-mix(in srgb, var(--app-on-brand) 18%, transparent);
+  }
+  .gradient-text { color: var(--app-primary); }
+  .glossy-brand {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    color: var(--app-on-brand);
+    background: linear-gradient(135deg, var(--app-primary) 0%, var(--app-primary-bright) 100%);
+    border-color: color-mix(in srgb, var(--app-accent) 58%, transparent);
+    box-shadow: 0 8px 22px color-mix(in srgb, var(--app-primary-dark) 22%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.2);
+    transition: transform 220ms ease, box-shadow 220ms ease, filter 220ms ease;
+  }
+  .glossy-brand:hover {
+    color: var(--app-on-brand);
+    filter: brightness(1.08);
+    transform: translateY(-1px);
+    box-shadow: 0 12px 28px color-mix(in srgb, var(--app-primary-dark) 28%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.24);
+  }
+  .glossy-brand::before { content: none; }
+  .gradient-border { position: relative; border-radius: 20px; }
+  .gradient-border::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 1px solid color-mix(in srgb, var(--app-primary) 22%, var(--app-border));
+    border-radius: inherit;
+    pointer-events: none;
+  }
+  .bg-grid {
+    background-image:
+      linear-gradient(color-mix(in srgb, var(--app-primary) 7%, transparent) 1px, transparent 1px),
+      linear-gradient(90deg, color-mix(in srgb, var(--app-primary) 7%, transparent) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+  .sidebar-shell {
+    color: var(--app-on-brand);
+    background: linear-gradient(160deg, #3A2114 0%, #6A4126 100%);
+    border-color: color-mix(in srgb, var(--app-on-brand) 15%, transparent);
+  }
+  .sidebar-shell .gradient-text { color: var(--app-accent); }
+  .sidebar-nav-link { color: rgb(255 248 239 / 0.86); }
+  .sidebar-nav-icon { color: rgb(255 241 222 / 0.82); }
+  .sidebar-section-label { color: rgb(255 229 197 / 0.7); }
+  .sidebar-nav-link:hover { background: rgb(255 255 255 / 0.12); color: #fff; }
+  .sidebar-nav-link.is-active {
+    color: #2B190F;
+    background: linear-gradient(135deg, var(--app-accent), var(--app-accent-strong));
+    box-shadow: 0 8px 22px rgb(28 13 5 / 0.25), inset 0 1px 0 rgb(255 255 255 / 0.26);
+  }
+  .sidebar-nav-link.is-active svg { color: #2B190F; }
+  .sidebar-callout { color: #fffaf4; background: rgb(27 13 6 / 0.24); border: 1px solid rgb(255 234 209 / 0.2); }
+  .sidebar-cta { color: #fffaf4; background: rgb(255 255 255 / 0.15); }
+  .sidebar-cta:hover { background: rgb(255 255 255 / 0.2); }
+  .auth-farm-visual {
+    background:
+      linear-gradient(115deg, rgb(15 18 25 / 0.88) 0%, rgb(20 25 24 / 0.74) 46%, rgb(31 43 29 / 0.7) 100%),
+      linear-gradient(145deg, #1B2030, #37533C);
+  }
+  .auth-farm-visual-grain {
+    opacity: 0.22;
+    background-image: radial-gradient(rgb(255 245 227 / 0.55) 0.7px, transparent 0.7px);
+    background-size: 7px 7px;
+    mask-image: linear-gradient(to bottom, black, transparent 80%);
+  }
+  .auth-farmer-scene {
+    position: relative;
+    min-height: 280px;
+    overflow: hidden;
+    border: 1px solid rgb(255 255 255 / 0.14);
+    border-radius: 28px;
+    background: linear-gradient(145deg, #D4A45C 0%, #E8C77A 42%, #89A264 43%, #557543 100%);
+    box-shadow: 0 22px 45px rgb(0 0 0 / 0.22), inset 0 1px 0 rgb(255 255 255 / 0.25);
+  }
+  .auth-farmer-scene::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 38%;
+    background: linear-gradient(0deg, rgb(19 27 18 / 0.62), transparent);
+    pointer-events: none;
+  }
+  .auth-farmer-silhouette {
+    position: absolute;
+    z-index: 2;
+    bottom: -72px;
+    left: 50%;
+    width: min(57%, 320px);
+    transform: translateX(-50%);
+    color: #11120F;
+    filter: drop-shadow(9px 8px 5px rgb(44 35 16 / 0.28));
+  }
+  .auth-produce-grid { position: absolute; inset: 0; }
+  .auth-produce-tile {
+    position: absolute;
+    overflow: hidden;
+    margin: 0;
+    border: 3px solid rgb(255 250 238 / 0.85);
+    border-radius: 18px;
+    box-shadow: 0 10px 22px rgb(33 27 13 / 0.24);
+  }
+  .auth-produce-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .auth-produce-tile-1 { top: 22px; left: 24px; width: 110px; height: 88px; transform: rotate(-7deg); }
+  .auth-produce-tile-2 { top: 33px; right: 25px; width: 100px; height: 122px; transform: rotate(7deg); }
+  .auth-produce-tile-3 { bottom: 24px; left: 29px; width: 104px; height: 78px; transform: rotate(5deg); }
+  .auth-produce-tile-4 { right: 29px; bottom: 17px; width: 98px; height: 84px; transform: rotate(-6deg); }
+  .auth-scene-caption {
+    position: absolute;
+    z-index: 3;
+    bottom: 20px;
+    left: 50%;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    width: max-content;
+    transform: translateX(-50%);
+    border: 1px solid rgb(255 255 255 / 0.2);
+    border-radius: 999px;
+    padding: 7px 12px;
+    color: #FFF9EF;
+    background: rgb(12 16 11 / 0.55);
+    font-size: 11px;
+    font-weight: 700;
+    backdrop-filter: blur(7px);
+  }
+  .landing-farm-hero-card {
+    position: relative;
+    min-height: 410px;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--app-primary) 24%, var(--app-border));
+    border-radius: 30px;
+    background: #F8E6AD;
+    box-shadow: var(--shadow-pop), inset 0 1px 0 rgb(255 255 255 / 0.75);
+  }
+  .landing-farm-sky { position: absolute; inset: 0 0 38%; background: linear-gradient(180deg, #8FC7E5 0%, #D3EDF3 75%, #F7DA98 100%); }
+  .landing-farm-sky::before { content: ""; position: absolute; width: 70px; height: 70px; top: 42px; right: 68px; border-radius: 999px; background: #F6BB52; box-shadow: 0 0 0 12px rgb(255 238 173 / 0.35), 0 0 42px rgb(243 180 66 / 0.55); }
+  .landing-farm-hills { position: absolute; inset: 28% -10% 28% -10%; background: radial-gradient(70% 80% at 15% 100%, #6D9453 0 48%, transparent 49%), radial-gradient(65% 70% at 63% 100%, #507B45 0 46%, transparent 47%), radial-gradient(52% 62% at 101% 100%, #729751 0 46%, transparent 47%); }
+  .landing-farm-fields { position: absolute; inset: 61% 0 0; background: repeating-linear-gradient(168deg, #AFC66B 0 18px, #88A84F 19px 38px, #6D9345 39px 43px); transform: skewY(-3deg) scale(1.08); transform-origin: left top; }
+  .landing-farm-fields::after { content: ""; position: absolute; inset: 20% -4% auto; height: 6px; background: rgb(239 224 163 / 0.72); transform: rotate(-6deg); box-shadow: 0 46px 0 rgb(239 224 163 / 0.55), 0 91px 0 rgb(239 224 163 / 0.38); }
+  .landing-farm-structures { position: absolute; z-index: 3; bottom: 48px; left: 8%; width: 78%; height: auto; filter: drop-shadow(0 8px 4px rgb(30 47 24 / 0.22)); }
+  .landing-farmer-silhouette { position: absolute; z-index: 4; bottom: -100px; right: 11%; width: min(38%, 245px); color: #15140F; filter: drop-shadow(9px 9px 4px rgb(41 46 15 / 0.3)); }
+  .landing-farm-location, .landing-farm-weather, .landing-farm-note { position: absolute; z-index: 6; display: inline-flex; align-items: center; gap: 6px; border: 1px solid rgb(255 255 255 / 0.52); border-radius: 999px; background: rgb(23 39 27 / 0.72); color: #FFF9EF; font-size: 11px; font-weight: 700; backdrop-filter: blur(8px); }
+  .landing-farm-location { top: 18px; left: 18px; padding: 7px 11px; }
+  .landing-farm-weather { top: 18px; right: 18px; padding: 7px 11px; }
+  .landing-farm-note { bottom: 17px; left: 18px; padding: 7px 11px; }
+  .landing-produce-card { position: absolute; z-index: 8; overflow: hidden; margin: 0; border: 3px solid rgb(255 253 244 / 0.9); border-radius: 17px; background: var(--app-surface); box-shadow: 0 15px 26px rgb(36 29 11 / 0.2); }
+  .landing-produce-card img { display: block; width: 100%; height: 74px; object-fit: cover; }
+  .landing-produce-card figcaption { display: flex; align-items: center; gap: 4px; padding: 6px 8px; color: var(--app-text); font-size: 10px; font-weight: 800; }
+  .landing-produce-card-1 { top: 48px; left: -22px; width: 112px; transform: rotate(-6deg); }
+  .landing-produce-card-2 { top: 95px; right: -19px; width: 110px; transform: rotate(6deg); }
+  .landing-produce-card-3 { bottom: 47px; left: -16px; width: 110px; transform: rotate(5deg); }
+  .landing-produce-card-4 { right: -15px; bottom: 22px; width: 108px; transform: rotate(-5deg); }
+  .landing-farm-floating-card { position: absolute; z-index: 9; display: flex; align-items: center; gap: 8px; border: 1px solid var(--app-border); border-radius: 16px; padding: 10px 13px; background: rgb(255 255 255 / 0.92); color: var(--app-text); font-size: 12px; font-weight: 800; box-shadow: var(--shadow-card); backdrop-filter: blur(8px); }
+  .landing-farm-floating-card-top { top: -15px; left: 50%; transform: translateX(-50%); }
+  @media (max-width: 640px) {
+    .landing-farm-hero-card { min-height: 355px; }
+    .landing-produce-card { display: none; }
+    .landing-farmer-silhouette { width: 46%; right: 5%; }
+    .landing-farm-structures { width: 92%; left: 1%; }
+  }
+  .landing-agri-hero {
+    min-height: 760px;
+    width: 100%;
+    isolation: isolate;
+  }
+  .landing-farmer-hero-bg {
+    position: absolute;
+    top: 56px;
+    right: 0;
+    z-index: 0;
+    width: min(76vw, 1120px);
+    aspect-ratio: 1024 / 574;
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+  .landing-farmer-hero-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    object-position: right top;
+  }
+  .landing-farmer-hero-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background:
+      linear-gradient(90deg, var(--app-bg) 0%, color-mix(in srgb, var(--app-bg) 96%, transparent) 30%, color-mix(in srgb, var(--app-bg) 56%, transparent) 44%, transparent 56%),
+      linear-gradient(0deg, var(--app-bg) 0%, var(--app-bg) 42%, color-mix(in srgb, var(--app-bg) 48%, transparent) 52%, transparent 64%);
+  }
+  .landing-greenhouse-panel {
+    position: relative;
+    min-height: 360px;
+    overflow: hidden;
+    border: 1px solid rgb(255 255 255 / 0.72);
+    border-radius: 26px;
+    background: #1B3022;
+    box-shadow: 0 24px 50px rgb(22 36 24 / 0.2), inset 0 1px 0 rgb(255 255 255 / 0.45);
+  }
+  .landing-greenhouse-panel-inline {
+    width: min(100%, 420px);
+    min-height: 180px;
+    margin: 1.75rem 0 0;
+  }
+  .landing-greenhouse-bg {
+    position: absolute;
+    inset: -14px 0;
+    width: 100%;
+    height: calc(100% + 28px);
+    object-fit: cover;
+    object-position: center;
+    will-change: transform;
+  }
+  .landing-greenhouse-caption {
+    position: absolute;
+    z-index: 2;
+    right: 12px;
+    bottom: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid rgb(255 255 255 / 0.28);
+    border-radius: 12px;
+    padding: 8px 10px;
+    color: #FFFDF7;
+    background: rgb(13 33 21 / 0.78);
+    box-shadow: 0 8px 20px rgb(0 0 0 / 0.18);
+    backdrop-filter: blur(8px);
+  }
+  .landing-greenhouse-caption span { display: flex; flex-direction: column; gap: 1px; }
+  .landing-greenhouse-caption strong { font-size: 11px; line-height: 1.2; }
+  .landing-greenhouse-caption small { color: rgb(255 255 255 / 0.72); font-size: 9px; line-height: 1.2; }
+  @media (max-width: 1023px) {
+    .landing-agri-hero { min-height: 0; }
+    .landing-farmer-hero-bg {
+      top: 72px;
+      right: 0;
+      width: 100%;
+      max-height: 460px;
+      opacity: 0.42;
+    }
+    .landing-farmer-hero-img {
+      object-fit: cover;
+      object-position: center top;
+    }
+    .landing-farmer-hero-overlay {
+      background: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--app-bg) 82%, transparent) 0%,
+        color-mix(in srgb, var(--app-bg) 68%, transparent) 46%,
+        var(--app-bg) 100%
+      );
+    }
+    .landing-greenhouse-panel { min-height: 220px; border-radius: 22px; }
+  }
+  @media (max-width: 640px) {
+    .landing-farmer-hero-bg {
+      top: 68px;
+      max-height: 400px;
+      opacity: 0.34;
+    }
+    .landing-greenhouse-panel { min-height: 190px; border-radius: 18px; }
+  }
+  .animate-float { animation: gentle-float 5s ease-in-out infinite; }
+  .animate-float-slow { animation: gentle-float 6s ease-in-out infinite; }
+  .animate-float-delayed { animation: gentle-float 5.5s ease-in-out 1.2s infinite; }
+  .animate-blob { animation: gentle-drift 12s ease-in-out infinite alternate; }
+  @keyframes gentle-float { 0%, 100% { transform: translate3d(0, 0, 0); } 50% { transform: translate3d(0, -8px, 0); } }
+  @keyframes gentle-drift { from { transform: translate3d(-3px, 0, 0) scale(1); } to { transform: translate3d(5px, -6px, 0) scale(1.025); } }
+  .animate-spin-slow { animation: spin 14s linear infinite; }
+  .animate-pulse-ring { animation: pulse-ring 3s ease-out infinite; }
+  @keyframes pulse-ring {
+    0%, 100% { box-shadow: 0 0 0 0 transparent; }
+    50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--app-accent) 22%, transparent); }
+  }
+  .animate-dash { stroke-dasharray: 6 6; animation: dash 1.2s linear infinite; }
+  @keyframes dash { to { stroke-dashoffset: -24; } }
+  .animate-glow-pulse { animation: soft-glow-pulse 2.6s ease-in-out infinite; }
+  @keyframes soft-glow-pulse {
+    0%, 100% { filter: drop-shadow(0 0 0 transparent); }
+    50% { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--app-accent) 38%, transparent)); }
+  }
+  .skeleton {
+    background: linear-gradient(90deg, var(--app-surface) 25%, var(--app-tint) 37%, var(--app-surface) 63%);
+    background-size: 400% 100%;
+    animation: skeleton-loading 1.6s ease infinite;
+  }
+  @keyframes skeleton-loading { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+}
+
+.btn-primary {
+  color: var(--app-primary-dark) !important;
+  background: linear-gradient(135deg, var(--app-accent) 0%, var(--app-accent-2) 100%) !important;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 62%, transparent) !important;
+  border-radius: 12px;
+  box-shadow: 0 7px 18px color-mix(in srgb, var(--app-accent) 24%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.3) !important;
+  transition: transform 200ms ease, box-shadow 200ms ease, filter 200ms ease;
+}
+.btn-primary:hover:not(:disabled) {
+  color: var(--app-primary-dark) !important;
+  filter: saturate(1.08) brightness(1.03);
+  transform: translateY(-2px);
+  box-shadow: 0 11px 24px color-mix(in srgb, var(--app-accent) 32%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.35) !important;
+}
+.btn-primary:disabled { opacity: 0.62; cursor: not-allowed; }
+.btn-secondary {
+  color: var(--app-text);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+.btn-secondary:hover { background: var(--app-tint); border-color: color-mix(in srgb, var(--app-primary) 34%, var(--app-border)); }
+
+html[data-theme="dark"] .bg-white { background-color: var(--app-surface) !important; }
+html[data-theme="dark"] .bg-gray-50,
+html[data-theme="dark"] .bg-slate-50,
+html[data-theme="dark"] .bg-stone-50 { background-color: var(--app-tint) !important; }
+html[data-theme="dark"] .text-gray-900,
+html[data-theme="dark"] .text-slate-900,
+html[data-theme="dark"] .text-gray-800,
+html[data-theme="dark"] .text-slate-800 { color: var(--app-text) !important; }
+html[data-theme="dark"] .text-gray-500,
+html[data-theme="dark"] .text-slate-500,
+html[data-theme="dark"] .text-gray-600,
+html[data-theme="dark"] .text-slate-600 { color: var(--app-muted) !important; }
+html[data-theme="dark"] .border-gray-200,
+html[data-theme="dark"] .border-slate-200 { border-color: var(--app-border) !important; }
+
+/* Keep the permanent brown farm-navigation identity in dark mode. The old
+   palette inherited light lavender brand tokens, which made white labels look
+   washed out and difficult to read. */
+html[data-theme="dark"] .sidebar-shell {
+  background: linear-gradient(160deg, #21140F 0%, #452818 54%, #6C4328 100%);
+  border-color: rgb(255 224 190 / 0.16);
+  box-shadow: 10px 0 30px rgb(0 0 0 / 0.22);
+}
+html[data-theme="dark"] .sidebar-nav-link { color: #FFF6EB; }
+html[data-theme="dark"] .sidebar-nav-icon { color: #F5D8B7; }
+html[data-theme="dark"] .sidebar-section-label { color: #E8C7A3; }
+html[data-theme="dark"] .sidebar-nav-link:hover { background: rgb(255 225 190 / 0.14); }
+html[data-theme="dark"] .sidebar-nav-link.is-active,
+html[data-theme="dark"] .sidebar-nav-link.is-active svg { color: #24160F; }
+
+/* Auth Layout - Modern Farm Image Cards */
+.auth-farm-image-card {
+  perspective: 1000px;
+}
+.auth-farm-image-card > div {
+  transform-style: preserve-3d;
+}
+.auth-farm-image-card img {
+  will-change: transform;
+}
+.auth-farm-image-card figcaption {
+  transform: translateZ(20px);
+}
+
+/* Staggered entrance animation for auth page */
+.auth-login-page aside > div > div:first-child {
+  animation: auth-slide-up 0.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.auth-login-page aside > div > div:nth-child(2) {
+  animation: auth-slide-up 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.1s forwards;
+  opacity: 0;
+}
+.auth-login-page aside > div > div:nth-child(3) {
+  animation: auth-slide-up 0.6s cubic-bezier(0.22, 1, 0.36, 1) 0.2s forwards;
+  opacity: 0;
+}
+
+@keyframes auth-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Responsive adjustments */
+@media (max-width: 1023px) {
+  .auth-login-page {
+    grid-template-columns: 1fr;
+  }
+  .auth-login-page aside {
+    display: flex !important;
+    order: -1;
+    border-left: none;
+    border-top: 1px solid var(--app-border);
+    padding: 2rem 1.5rem;
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+  .auth-login-page aside > div {
+    max-width: 100%;
+  }
+  .auth-farm-image-card {
+    max-width: 320px;
+    margin: 0 auto;
+  }
+}
+
+@media (max-width: 640px) {
+  .auth-login-page aside {
+    max-height: 50vh;
+    padding: 1.5rem 1rem;
+  }
+  .auth-login-page aside > div > div:first-child h2 {
+    font-size: 1.5rem;
+  }
+  .auth-login-page aside > div > div:first-child p {
+    font-size: 0.875rem;
+  }
+  .auth-farm-image-card figcaption {
+    padding: 1rem;
+  }
+  .auth-farm-image-card figcaption strong {
+    font-size: 0.8125rem;
+  }
+  .auth-farm-image-card figcaption small {
+    font-size: 0.6875rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

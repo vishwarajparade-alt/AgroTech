@@ -1,0 +1,76 @@
+import uvicorn
+from pathlib import Path
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from config import HOST, PORT, HF_TOKEN, GEMINI_API_KEY
+from routers.disease import router as disease_router
+from routers.crop import router as crop_router
+from routers.market import router as market_router
+from routers.chat import router as chat_router
+from routers.crop_knowledge import router as crop_knowledge_router
+from routers.weather import router as weather_router
+from routers.translation import router as translation_router
+from routers.farmer import router as farmer_router
+from routers.buyers import router as buyers_router
+from routers.voice import router as voice_router
+
+app = FastAPI(
+    title="AgroTech AI Backend API",
+    description="Smart Agricultural Decision Support & AI Diagnostic Engine",
+    version="1.0.0"
+)
+
+# Enable CORS for Vite frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Serve locally downloaded crop and disease images
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR.mkdir(exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+# Serve standalone plain-HTML Buyer Portal for direct farmer <-> buyer communication
+BUYER_PORTAL_DIR = Path(__file__).resolve().parent.parent / "buyer-portal"
+BUYER_PORTAL_DIR.mkdir(exist_ok=True)
+app.mount("/buyer-portal", StaticFiles(directory=str(BUYER_PORTAL_DIR), html=True), name="buyer-portal")
+
+# Register AI & service routers
+app.include_router(disease_router)
+app.include_router(crop_router)
+app.include_router(market_router)
+app.include_router(chat_router)
+app.include_router(crop_knowledge_router)
+app.include_router(weather_router)
+app.include_router(translation_router)
+app.include_router(farmer_router)
+app.include_router(buyers_router)
+app.include_router(voice_router)
+
+@app.get("/")
+def root():
+    return {
+        "status": "online",
+        "service": "AgroTech AI API",
+        "hf_configured": bool(HF_TOKEN),
+        "gemini_configured": bool(GEMINI_API_KEY),
+        "endpoints": [
+            "/api/disease/analyze",
+            "/api/crop/recommend",
+            "/api/market/trend",
+            "/api/market/nearby",
+            "/api/market/timing",
+            "/api/chat",
+            "/api/knowledge/crops",
+            "/api/weather?location=Village%2C%20District%2C%20State"
+        ]
+    }
+
+if __name__ == "__main__":
+    uvicorn.run("main:app", host=HOST, port=PORT, reload=True)

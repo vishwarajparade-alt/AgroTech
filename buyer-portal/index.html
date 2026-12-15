@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgroTech AI · Live Buyer Desk (HTML Portal)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="app-topbar">
+      <div class="brand-wrap">
+        <div class="brand-badge">🌾</div>
+        <div>
+          <h1 class="brand-title font-display">AgroTech AI · Live Buyer Portal</h1>
+          <div class="brand-sub">Direct real-time chat with farmers from <code>localhost:5175/best-buyer</code></div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="buyer-select-label" for="buyerSelect">Buyer Account (Static):</label>
+        <select id="buyerSelect" title="Buyer names are static and locked"></select>
+
+        <div id="wsStatusPill" class="status-pill">
+          <span class="status-dot"></span>
+          <span id="wsStatusText">Connecting...</span>
+        </div>
+
+        <button id="refreshBtn" type="button" class="btn-secondary">Refresh</button>
+        <button id="themeBtn" type="button" class="btn-secondary" title="Toggle Dark/Light Theme">Theme</button>
+      </div>
+    </header>
+
+    <!-- Main Two-Column Workspace -->
+    <main class="workspace-grid">
+      <!-- Left: Farmer Inquiries Inbox -->
+      <aside class="glass-panel sidebar-shell">
+        <div class="inbox-header">
+          <h2>Farmer Conversations</h2>
+          <span id="threadCountBadge" class="count-badge">0</span>
+        </div>
+
+        <div id="staticBuyerCard" class="static-buyer-card">
+          <span class="lock-tag">Static Verified Buyer</span>
+          <div id="staticBuyerSummary">Loading buyer directory...</div>
+        </div>
+
+        <div id="threadList" class="thread-list"></div>
+      </aside>
+
+      <!-- Right: Live Chat Panel -->
+      <section class="glass-panel">
+        <div id="emptyChatState" class="empty-state">
+          <div class="empty-box">
+            <h3>Select a Farmer Conversation</h3>
+            <p>
+              Incoming messages, crop photos/videos, and price offers sent by farmers on
+              <strong>http://localhost:5175/best-buyer</strong> appear here in real time.
+            </p>
+          </div>
+        </div>
+
+        <div id="activeChatWrap" style="display:none; flex-direction:column; height:100%; min-height:0;">
+          <div class="chat-header">
+            <div>
+              <h2 id="chatBuyerName" class="chat-header-title">Buyer Name</h2>
+              <div class="chat-header-sub">
+                <span>Farmer: <strong id="chatFarmerName">-</strong></span>
+                <span>•</span>
+                <a id="chatFarmerPhoneLink" href="#" style="color: var(--app-primary-bright); font-weight:700; text-decoration:none;">-</a>
+                <span id="chatCropBadge" class="chat-badge" style="display:none;"></span>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span id="chatRateBadge" class="chat-badge">Rate: -</span>
+              <span id="chatOfferBadge" class="chat-badge">Status: pending</span>
+            </div>
+          </div>
+
+          <div id="messagesArea" class="messages-area"></div>
+
+          <div class="composer-wrap">
+            <div class="composer-actions">
+              <label for="counterPriceInput">Offer / Counter Rate (₹):</label>
+              <input id="counterPriceInput" type="number" min="1" step="1" placeholder="e.g. 2400" />
+              <button id="counterBtn" type="button" class="btn-secondary">Send Counter-Offer</button>
+              <button id="acceptBtn" type="button" class="btn-accept">Accept Offer</button>
+            </div>
+
+            <form id="replyForm" class="composer-form">
+              <input
+                id="replyInput"
+                type="text"
+                placeholder="Type your direct reply to the farmer (pickup time, final rate, moisture terms)..."
+                autocomplete="off"
+                required
+              />
+              <button id="sendBtn" type="submit" class="btn-primary">Send Reply</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const API_BASE = (
+        params.get("api") ||
+        (window.location.protocol.startsWith("http") ? window.location.origin : "http://127.0.0.1:8000")
+      ).replace(/\/$/, "");
+      const WS_URL = API_BASE.replace(/^http/, "ws") + "/api/buyers/ws";
+
+      const state = {
+        buyers: [],
+        selectedBuyerId: params.get("buyer_id") || "all",
+        threads: [],
+        activeThreadKey: null,
+        ws: null,
+        wsConnected: false
+      };
+
+      const el = {
+        buyerSelect: document.getElementById("buyerSelect"),
+        staticBuyerSummary: document.getElementById("staticBuyerSummary"),
+        threadCountBadge: document.getElementById("threadCountBadge"),
+        threadList: document.getElementById("threadList"),
+        emptyChatState: document.getElementById("emptyChatState"),
+        activeChatWrap: document.getElementById("activeChatWrap"),
+        chatBuyerName: document.getElementById("chatBuyerName"),
+        chatFarmerName: document.getElementById("chatFarmerName"),
+        chatFarmerPhoneLink: document.getElementById("chatFarmerPhoneLink"),
+        chatCropBadge: document.getElementById("chatCropBadge"),
+        chatRateBadge: document.getElementById("chatRateBadge"),
+        chatOfferBadge: document.getElementById("chatOfferBadge"),
+        messagesArea: document.getElementById("messagesArea"),
+        counterPriceInput: document.getElementById("counterPriceInput"),
+        counterBtn: document.getElementById("counterBtn"),
+        acceptBtn: document.getElementById("acceptBtn"),
+        replyForm: document.getElementById("replyForm"),
+        replyInput: document.getElementById("replyInput"),
+        sendBtn: document.getElementById("sendBtn"),
+        refreshBtn: document.getElementById("refreshBtn"),
+        themeBtn: document.getElementById("themeBtn"),
+        wsStatusPill: document.getElementById("wsStatusPill"),
+        wsStatusText: document.getElementById("wsStatusText")
+      };
+
+      function escapeHtml(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function formatTime(iso) {
+        if (!iso) return "";
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return "";
+        return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      }
+
+      function resolveMediaUrl(url) {
+        if (!url) return "";
+        if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("blob:")) return url;
+        return API_BASE + (url.startsWith("/") ? url : "/" + url);
+      }
+
+      function setWsStatus(connected, label) {
+        state.wsConnected = connected;
+        el.wsStatusPill.className = "status-pill " + (connected ? "is-live" : "is-offline");
+        el.wsStatusText.textContent = label || (connected ? "Live Connected" : "Reconnecting...");
+      }
+
+      function renderBuyerSelector() {
+        const opts = ['<option value="all">All Static Buyers (Live Inbox)</option>'];
+        for (const b of state.buyers) {
+          const tag = b.type === "export_import" ? "[Exporter]" : "[APMC]";
+          opts.push(`<option value="${escapeHtml(b.id)}">${tag} ${escapeHtml(b.name)}</option>`);
+        }
+        el.buyerSelect.innerHTML = opts.join("");
+        el.buyerSelect.value = state.selectedBuyerId;
+        renderStaticBuyerInfo();
+      }
+
+      function renderStaticBuyerInfo() {
+        if (state.selectedBuyerId === "all") {
+          el.staticBuyerSummary.innerHTML =
+            `Viewing all <strong>${state.buyers.length}</strong> static verified buyers. Buyer names are locked from <code>buyers.json</code>.`;
+          return;
+        }
+        const b = state.buyers.find((item) => item.id === state.selectedBuyerId);
+        if (!b) {
+          el.staticBuyerSummary.textContent = "Buyer not found.";
+          return;
+        }
+        el.staticBuyerSummary.innerHTML = `
+          <div style="font-weight:800; font-size:13px;">${escapeHtml(b.name)}</div>
+          <div style="opacity:0.85; margin-top:2px;">${escapeHtml(b.contactPerson || "")} • ${escapeHtml(b.offeredRate || "")}</div>
+          <div style="opacity:0.75; margin-top:2px;">${escapeHtml(b.location || "")}</div>
+        `;
+      }
+
+      function renderThreadList() {
+        el.threadCountBadge.textContent = String(state.threads.length);
+        if (state.threads.length === 0) {
+          el.threadList.innerHTML = `
+            <div style="padding:18px 10px; text-align:center; font-size:12px; opacity:0.8;">
+              No farmer messages yet for this selection.
+            </div>
+          `;
+          return;
+        }
+
+        el.threadList.innerHTML = state.threads
+          .map((t) => {
+            const isActive = t.threadKey === state.activeThreadKey;
+            const lastText = t.lastMessage?.text || "No messages yet";
+            const status = (t.offer?.status || "pending").replace(/_/g, " ");
+            return `
+              <button type="button" class="thread-item ${isActive ? "is-active" : ""}" data-key="${escapeHtml(t.threadKey)}">
+                <div class="thread-top">
+                  <span class="thread-farmer">${escapeHtml(t.farmerName || "Farmer")} (${escapeHtml(t.farmerPhone)})</span>
+                  <span class="thread-time">${escapeHtml(formatTime(t.updatedAt))}</span>
+                </div>
+                <div class="thread-buyer-line">${escapeHtml(t.buyerName)}</div>
+                <div class="thread-preview">${escapeHtml(lastText)}</div>
+                <div class="thread-meta">
+                  <span>${escapeHtml(t.crop || "Produce")} ${t.quantity ? "• " + escapeHtml(t.quantity) : ""}</span>
+                  <span class="offer-chip">${escapeHtml(status)}</span>
+                </div>
+              </button>
+            `;
+          })
+          .join("");
+
+        el.threadList.querySelectorAll(".thread-item").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.activeThreadKey = btn.getAttribute("data-key");
+            renderThreadList();
+            renderActiveChat();
+          });
+        });
+      }
+
+      function renderActiveChat() {
+        const thread = state.threads.find((t) => t.threadKey === state.activeThreadKey);
+        if (!thread) {
+          el.emptyChatState.style.display = "grid";
+          el.activeChatWrap.style.display = "none";
+          return;
+        }
+
+        el.emptyChatState.style.display = "none";
+        el.activeChatWrap.style.display = "flex";
+
+        const buyer = state.buyers.find((b) => b.id === thread.buyerId);
+        el.chatBuyerName.textContent = buyer?.name || thread.buyerName || "Buyer";
+        el.chatFarmerName.textContent = thread.farmerName || "Farmer";
+        el.chatFarmerPhoneLink.textContent = thread.farmerPhone || "";
+        el.chatFarmerPhoneLink.href = thread.farmerPhone ? `tel:${thread.farmerPhone}` : "#";
+
+        if (thread.crop) {
+          el.chatCropBadge.style.display = "inline-flex";
+          el.chatCropBadge.textContent = thread.quantity ? `${thread.crop} (${thread.quantity})` : thread.crop;
+        } else {
+          el.chatCropBadge.style.display = "none";
+        }
+
+        el.chatRateBadge.textContent = `Benchmark: ${buyer?.offeredRate || "₹" + (thread.offer?.currentPrice || "-") + "/q"}`;
+
+        const offer = thread.offer || {};
+        const status = offer.status || "pending";
+        let statusLabel = status.replace(/_/g, " ");
+        if (status === "accepted" && offer.confirmedPrice) {
+          statusLabel = `Accepted @ ₹${offer.confirmedPrice}`;
+        } else if (status === "counter_offered" && offer.counterPrice) {
+          statusLabel = `Counter @ ₹${offer.counterPrice}`;
+        } else if (offer.farmerProposedPrice) {
+          statusLabel = `Farmer Asked ₹${offer.farmerProposedPrice}`;
+        }
+        el.chatOfferBadge.textContent = statusLabel;
+        el.chatOfferBadge.className = "chat-badge" + (status === "accepted" ? " is-accepted" : "");
+
+        const msgs = thread.messages || [];
+        el.messagesArea.innerHTML = msgs
+          .map((m) => {
+            const isBuyer = m.sender === "buyer";
+            let mediaHtml = "";
+            if (m.media && m.media.url) {
+              const src = escapeHtml(resolveMediaUrl(m.media.url));
+              const mediaEl =
+                m.media.type === "video"
+                  ? `<video src="${src}" controls></video>`
+                  : `<img src="${src}" alt="Crop lot visual" />`;
+              mediaHtml = `
+                <div class="msg-media">
+                  ${mediaEl}
+                  <div class="msg-media-meta">📦 ${escapeHtml(m.media.crop || "Crop")} (${escapeHtml(m.media.quantity || "-")})</div>
+                </div>
+              `;
+            }
+
+            const priceHtml = m.proposedPrice
+              ? `<div class="msg-price">₹ ${Number(m.proposedPrice).toLocaleString("en-IN")} / ${escapeHtml(offer.unit || "quintal")}</div>`
+              : "";
+
+            return `
+              <div class="msg-row ${isBuyer ? "is-buyer" : "is-farmer"}">
+                <div class="msg-bubble">
+                  <div class="msg-head">
+                    <span>${escapeHtml(m.senderName || (isBuyer ? thread.buyerName : "Farmer"))}</span>
+                    <span>${escapeHtml(formatTime(m.timestamp))}</span>
+                  </div>
+                  ${mediaHtml}
+                  <p class="msg-text">${escapeHtml(m.text)}</p>
+                  ${priceHtml}
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+
+        el.messagesArea.scrollTop = el.messagesArea.scrollHeight;
+      }
+
+      async function loadBuyers() {
+        const res = await fetch(`${API_BASE}/api/buyers`);
+        if (!res.ok) throw new Error("Failed to load buyers");
+        state.buyers = await res.json();
+        renderBuyerSelector();
+      }
+
+      async function loadThreads(autoSelectFirst = true) {
+        const q = state.selectedBuyerId && state.selectedBuyerId !== "all"
+          ? `?buyer_id=${encodeURIComponent(state.selectedBuyerId)}`
+          : "";
+        const res = await fetch(`${API_BASE}/api/buyers/threads/all${q}`);
+        if (!res.ok) throw new Error("Failed to load threads");
+        state.threads = await res.json();
+
+        const stillExists = state.threads.some((t) => t.threadKey === state.activeThreadKey);
+        if (!stillExists) {
+          state.activeThreadKey = autoSelectFirst && state.threads.length > 0 ? state.threads[0].threadKey : null;
+        }
+        renderThreadList();
+        renderActiveChat();
+      }
+
+      async function sendBuyerAction(action) {
+        const thread = state.threads.find((t) => t.threadKey === state.activeThreadKey);
+        if (!thread) return;
+
+        const priceRaw = el.counterPriceInput.value.trim();
+        const priceVal = priceRaw ? parseFloat(priceRaw) : null;
+        let text = el.replyInput.value.trim();
+
+        if (action === "counter") {
+          if (!priceVal || priceVal <= 0) {
+            alert("Enter a counter-offer price (₹) first.");
+            el.counterPriceInput.focus();
+            return;
+          }
+          if (!text) {
+            text = `We can offer ₹${priceVal.toLocaleString("en-IN")}/${thread.offer?.unit || "quintal"} for your ${thread.crop || "produce"} lot with spot payment.`;
+          }
+        } else if (action === "accept") {
+          const acceptedAt = priceVal || thread.offer?.farmerProposedPrice || thread.offer?.currentPrice || "";
+          if (!text) {
+            text = acceptedAt
+              ? `Offer ACCEPTED at ₹${Number(acceptedAt).toLocaleString("en-IN")}/${thread.offer?.unit || "quintal"}! Please bring your harvest for electronic weighment & same-day payment.`
+              : "Offer ACCEPTED! Please proceed with harvest dispatch and weighment.";
+          }
+        } else if (!text) {
+          return;
+        }
+
+        el.sendBtn.disabled = true;
+        try {
+          const res = await fetch(`${API_BASE}/api/buyers/${encodeURIComponent(thread.buyerId)}/chat/buyer-reply`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              farmerPhone: thread.farmerPhone,
+              text,
+              action,
+              counterPrice: priceVal
+            })
+          });
+          if (!res.ok) throw new Error("Failed to send reply");
+          el.replyInput.value = "";
+          if (action !== "reply") el.counterPriceInput.value = "";
+          await loadThreads(false);
+        } catch (err) {
+          console.error(err);
+          alert("Could not send reply. Make sure AgroTech backend is running at " + API_BASE);
+        } finally {
+          el.sendBtn.disabled = false;
+        }
+      }
+
+      function connectWebSocket() {
+        try {
+          if (state.ws) state.ws.close();
+        } catch {}
+        const ws = new WebSocket(WS_URL);
+        state.ws = ws;
+
+        ws.onopen = () => {
+          setWsStatus(true, "Live Connected");
+        };
+
+        ws.onmessage = async (event) => {
+          try {
+            const payload = JSON.parse(event.data);
+            if (payload.type === "thread_updated") {
+              await loadThreads(false);
+            }
+          } catch (err) {
+            console.warn("WS parse error:", err);
+          }
+        };
+
+        ws.onclose = () => {
+          setWsStatus(false, "Reconnecting...");
+          setTimeout(connectWebSocket, 3000);
+        };
+
+        ws.onerror = () => {
+          setWsStatus(false, "Offline");
+        };
+      }
+
+      el.buyerSelect.addEventListener("change", () => {
+        state.selectedBuyerId = el.buyerSelect.value;
+        state.activeThreadKey = null;
+        renderStaticBuyerInfo();
+        loadThreads(true);
+      });
+
+      el.replyForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const priceVal = el.counterPriceInput.value.trim();
+        sendBuyerAction(priceVal ? "counter" : "reply");
+      });
+
+      el.counterBtn.addEventListener("click", () => sendBuyerAction("counter"));
+      el.acceptBtn.addEventListener("click", () => sendBuyerAction("accept"));
+      el.refreshBtn.addEventListener("click", () => loadThreads(false));
+
+      el.themeBtn.addEventListener("click", () => {
+        const cur = document.documentElement.getAttribute("data-theme");
+        document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+      });
+
+      async function init() {
+        try {
+          await loadBuyers();
+          await loadThreads(true);
+        } catch (err) {
+          console.error(err);
+          el.staticBuyerSummary.textContent = "Cannot connect to backend at " + API_BASE;
+        }
+        connectWebSocket();
+        // Lightweight fallback sync in case a socket message is missed
+        setInterval(() => {
+          if (!state.wsConnected) loadThreads(false).catch(() => {});
+        }, 5000);
+      }
+
+      init();
+    })();
+  </script>
+</body>
+</html>
