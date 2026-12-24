@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from services.agri_rag import CROP_ALIASES, CROP_CATALOG, _word_match, detect_language
+from services.agri_rag import CROP_ALIASES, CROP_CATALOG, _word_match, detect_language, extract_crop_fields, get_crop_aliases
 
 # ---------------------------------------------------------------------------
 # Knowledge Matrix for Domain Comparisons (ICAR / FCO / Govt Standards)
@@ -286,7 +286,7 @@ COMPARISON_CATALOG: Dict[str, Dict[str, Dict[str, Any]]] = {
         },
         "power_tiller": {
             "name": "Power Tiller (8–15 HP)",
-            "aliases": ["power tiller", "tiller", "पॉवर टिलर"],
+            "aliases": ["power tiller", "tiller", "पावर टिलर", "पॉवर टिलर"],
             "attrs": {
                 "Ideal Farm Size": "1 – 4 acres, hilly/terraced farms, orchards & vegetable rows",
                 "Operations Covered": "Inter-cultivation, weeding, ridging, small plot puddling & mini haulage",
@@ -385,12 +385,16 @@ COMPARISON_CATALOG: Dict[str, Dict[str, Dict[str, Any]]] = {
 # Comparison Trigger & Option Detection
 # ---------------------------------------------------------------------------
 COMPARISON_TRIGGERS = [
-    r"\bvs\.?\b", r"\bversus\b", r"\bcompare\b", r"\bcomparison\b", r"\bdifference\s+between\b",
+    r"\bvs\.?\b", r"\bversus\b", r"\bcompare\b", r"\bcompared\s+to\b", r"\bcomparison\b",
+    r"\bdifference\s+between\b",
     r"\bwhich\s+(?:one\s+)?is\s+(?:better|best|suitable|profitable|cheaper)\b",
+    r"\bwhich\s+[a-z0-9\s]{1,28}\s+(?:is\s+(?:better|best|cheaper|safer|suitable|more\s+profitable)|gives\s+better|saves\s+more)\b",
     r"\bbetter\s+(?:option|choice|for|among|between)\b",
     r"\bbest\s+(?:among|between|option|fertilizer|irrigation|crop|seed|variety|method)\b",
     r"तुलना", r"बनाम", r"कौन\s*सा\s*(?:बेहतर|अच्छा|सही|फायदेमंद)",
-    r"कोणते\s*(?:चांगले|उत्तम|फायदेशीर|योग्य)", r"कोणता\s*(?:चांगला|उत्तम)", r"फरक", r"अंतर",
+    r"में\s*(?:क्या|कौन\s*सा)\s*(?:सही|बेहतर|अच्छा)",
+    r"कोणते\s*(?:[^\s]+\s+)?(?:चांगले|उत्तम|फायदेशीर|योग्य)",
+    r"कोणता\s*(?:[^\s]+\s+)?(?:चांगला|उत्तम)", r"यापैकी", r"यांपैकी", r"फरक", r"अंतर",
 ]
 
 
@@ -398,8 +402,9 @@ def is_comparison_query(query: str) -> bool:
     q = (query or "").lower()
     if any(re.search(pat, q) for pat in COMPARISON_TRIGGERS):
         return True
-    # Also detect "A or B" when >=2 catalog options/crops appear
-    if re.search(r"\b(or|किंवा|या)\b", q):
+    # Only treat 'A or B' as comparison when framed as a choice/decision ("which", "should i", "among", "between", etc.)
+    has_choice_cue = bool(re.search(r"\b(which|choose|pick|select|prefer|better|best|between|profitable|grow|use|install|apply|कौन|क्या|कोणते)\b", q))
+    if has_choice_cue and re.search(r"\b(or|किंवा|या)\b", q):
         crops = _find_crops_for_comparison(query)
         if len(crops) >= 2:
             return True
@@ -465,12 +470,8 @@ def _find_crops_for_comparison(query: str) -> List[Dict[str, Any]]:
     seen = set()
     for crop in CROP_CATALOG:
         cid = str(crop.get("id", "")).lower()
-        cname = str(crop.get("name", "")).lower()
-        aliases = set(CROP_ALIASES.get(cid, [])) | {cid, cname}
         pos = -1
-        for alias in aliases:
-            if not alias:
-                continue
+        for alias in get_crop_aliases(crop):
             m = re.search(rf"(?<![a-z0-9]){re.escape(alias.lower())}(?![a-z0-9])", q_lower)
             if m:
                 pos = m.start()
@@ -647,39 +648,40 @@ def _build_crop_comparison(
     """Dynamically compare 2 to 4 crops from crop_catalog.json + live/benchmark market prices."""
     options_names = [c.get("name", "Crop") for c in crops]
     prices: Dict[str, Optional[Dict[str, Any]]] = {}
+    fields_by_crop: Dict[str, Dict[str, Any]] = {}
     for c in crops:
-        cname = c.get("name", "")
+        cname = c.get("name", "Crop")
         prices[cname] = market_lookup_fn(cname) if market_lookup_fn else None
+        fields_by_crop[cname] = extract_crop_fields(c)
 
     rows: List[Dict[str, Any]] = []
     criteria_defs = [
-        ("Season", lambda c, p: c.get("season", "Seasonal")),
-        ("Duration", lambda c, p: c.get("duration", "90–120 days")),
-        ("Ideal Soil & pH", lambda c, p: f"{c.get('soil', 'Fertile loam')} (pH {c.get('ph_range', '6.0–7.5')})"),
-        ("Water Requirement", lambda c, p: c.get("irrigation", "Moderate")),
-        ("Typical Yield", lambda c, p: c.get("expected_yield", "Varies by management")),
+        ("Season", lambda f, p: f["season"]),
+        ("Duration", lambda f, p: f["duration"]),
+        ("Ideal Soil & pH", lambda f, p: f"{f['soil_type']} (pH {f['soil_ph']})"),
+        ("Water Requirement", lambda f, p: f["water_summary"]),
+        ("Typical Yield", lambda f, p: f["expected_yield"]),
         (
             "Market Price Reference",
-            lambda c, p: f"₹{p['avg']:,}/q (~₹{p['avg']/100:.1f}/kg) [{p['source_label']}]"
+            lambda f, p: f"₹{p['avg']:,}/q (~₹{p['avg']/100:.1f}/kg) [{p['source_label']}]"
             if p else "Confirm today's APMC mandi rate",
         ),
-        ("Key Pest/Disease Watch", lambda c, p: (c.get("pest_disease", {}).get("major_diseases") or [{"name": "Follow IPM"}])[0].get("name", "Follow IPM")
-         if isinstance(c.get("pest_disease", {}), dict) and c.get("pest_disease", {}).get("major_diseases")
-         else (c.get("pest_disease", {}).get("diseases") or [{"name": "Follow IPM"}])[0].get("name", "Follow IPM")
-         if isinstance(c.get("pest_disease", {}), dict) and c.get("pest_disease", {}).get("diseases")
-         else "Monitor pests regularly"),
+        (
+            "Key Pest/Disease Watch",
+            lambda f, p: (f["diseases"][0].get("name", "Follow IPM") if f["diseases"] else "Follow weekly IPM scouting"),
+        ),
     ]
     for label, extractor in criteria_defs:
         values = {}
         for c in crops:
             cname = c.get("name", "Crop")
-            values[cname] = str(extractor(c, prices.get(cname)))
+            values[cname] = str(extractor(fields_by_crop[cname], prices.get(cname)))
         rows.append({"criteria": label, "values": values})
 
     # Smart contextual scoring for crop winner selection
     q = (query or "").lower()
     farmer = farmer or {}
-    user_water = (farmer.get("waterSource") or q).lower()
+    user_water = (farmer.get("waterSource") or farmer.get("waterAvailability") or q).lower()
     user_season = (farmer.get("season") or q).lower()
 
     best_crop = crops[0]
@@ -690,11 +692,12 @@ def _build_crop_comparison(
     pros_cons = []
     for c in crops:
         cname = c.get("name", "")
+        cf = fields_by_crop[cname]
         p = prices.get(cname)
         avg_p = p["avg"] if p else 2200
-        season_str = str(c.get("season", "")).lower()
-        water_str = str(c.get("irrigation", "")).lower()
-        dur_str = str(c.get("duration", "")).lower()
+        season_str = str(cf["season"]).lower()
+        water_str = f"{cf['water_need']} {cf['water_summary']}".lower()
+        dur_str = str(cf["duration"]).lower()
 
         score = 0
         if "kharif" in user_season and "kharif" in season_str:
@@ -709,7 +712,6 @@ def _build_crop_comparison(
         if any(w in q for w in ["profit", "income", "more money", "मुनाफा", "फायदा", "फायदेशीर"]):
             score += min(4, avg_p // 1800)
 
-        # Low-input / low-risk budget score (pulses/millets/short duration win on lower cash risk)
         b_score = 0
         if any(w in cname.lower() for w in ["gram", "tur", "moong", "urad", "jowar", "bajra", "soybean", "mustard"]):
             b_score += 4
@@ -724,23 +726,24 @@ def _build_crop_comparison(
             best_crop = c
 
         pros = [
-            f"Ideal season fit: {c.get('season', 'Seasonal')}",
-            f"Recommended varieties: {', '.join(c.get('varieties', [])[:3]) or 'SAU certified varieties'}",
+            f"Ideal season fit: {cf['season']}",
+            f"Recommended varieties: {cf['varieties_str']}",
         ]
         if p:
             pros.append(f"Benchmark/Mandi rate ~₹{p['avg']:,}/quintal")
         cons = [
-            f"Requires: {c.get('irrigation', 'Timely moisture')}",
-            f"Harvest/storage attention: {str(c.get('harvest', 'Grade before selling'))[:80]}",
+            f"Water requirement: {cf['water_need']} ({cf['water_summary'][:75]})",
+            f"Post-harvest care: {(cf['storage_text'] or cf['harvest_indicators'])[:80]}",
         ]
         pros_cons.append({"option": cname, "pros": pros, "cons": cons})
 
+    best_cf = fields_by_crop[best_crop.get("name", "")]
     alt_names = [n for n in options_names if n != best_crop.get("name")]
     winner = {
         "overall": f"{best_crop.get('name')} (Best Contextual Fit)" if best_score > 0 else f"{options_names[0]} / {options_names[1]} (Choose by Water & Storage)",
         "budget": f"{best_budget.get('name')} (Lower Input & Water Risk)",
-        "condition_fit": f"Best for your current season/water cue: {best_crop.get('name')} ({best_crop.get('season')})",
-        "reason": f"{best_crop.get('name')} aligns well with {best_crop.get('soil')} soil and your stated seasonal/market priority ({best_crop.get('expected_yield', '')}).",
+        "condition_fit": f"Best for your current season/water cue: {best_crop.get('name')} ({best_cf['season']})",
+        "reason": f"{best_crop.get('name')} aligns well with {best_cf['soil_type']} soil and your stated seasonal/market priority ({best_cf['expected_yield']}).",
         "risks": "Perishable vegetables (Tomato, Onion, Fruits) earn higher gross returns when prices peak, but suffer sharp price drops and rot if cold/cured storage or nearby mandi access is missing.",
         "when_alternative": f"Choose **{', '.join(alt_names)}** if your field is rainfed, lacks storage/cold chain, or if your soil pH and local district mandi buyers favour those crops.",
     }
@@ -902,57 +905,53 @@ def _build_variety_comparison(
     crop: Dict[str, Any],
     language: str,
 ) -> Optional[Dict[str, Any]]:
-    varieties = crop.get("varieties", [])
+    cf = extract_crop_fields(crop)
+    varieties = cf["varieties"]
     if len(varieties) < 2:
         return None
-    picked = varieties[:4]
-    cname = crop.get("name", "Crop")
+    picked_objs = varieties[:4]
+    picked = [v["name"] for v in picked_objs]
+    cname = cf["name"]
     rows = [
         {
+            "criteria": "Key Traits & Resistance",
+            "values": {v["name"]: v["features"] or "Commercial variety — verify district KVK trial" for v in picked_objs},
+        },
+        {
             "criteria": "Recommended Season",
-            "values": {v: crop.get("season", "Seasonal") for v in picked},
+            "values": {v: cf["season"] for v in picked},
         },
         {
             "criteria": "Crop Duration",
-            "values": {v: crop.get("duration", "90–120 days") for v in picked},
+            "values": {v: cf["duration"] for v in picked},
         },
         {
             "criteria": "Soil & pH Fit",
-            "values": {v: f"{crop.get('soil', 'Fertile loam')} (pH {crop.get('ph_range', '6.0–7.5')})" for v in picked},
+            "values": {v: f"{cf['soil_type']} (pH {cf['soil_ph']})" for v in picked},
         },
         {
             "criteria": "Typical Yield Range",
-            "values": {v: crop.get("expected_yield", "Varies by season & care") for v in picked},
-        },
-        {
-            "criteria": "Selection Priority",
-            "values": {
-                v: (
-                    "Balanced market preference & wide adaptability"
-                    if idx == 0 else
-                    "Good disease tolerance / seasonal fit (verify district KVK trial)"
-                    if idx == 1 else
-                    "Regional popular commercial choice — confirm seed lot germination"
-                )
-                for idx, v in enumerate(picked)
-            },
+            "values": {v: cf["expected_yield"] for v in picked},
         },
     ]
     pros_cons = [
         {
-            "option": v,
-            "pros": [f"Catalog-listed commercial {cname} variety", f"Adapted for {crop.get('season', 'Indian seasons')}"],
-            "cons": ["Exact maturity days & local disease tolerance depend on district climate; confirm certified seed tag"],
+            "option": v["name"],
+            "pros": [
+                v["features"] or f"Catalog-listed commercial {cname} variety",
+                f"Adapted for {cf['season']}",
+            ],
+            "cons": ["Exact maturity days & local pest pressure depend on district climate; confirm certified seed tag"],
         }
-        for v in picked
+        for v in picked_objs
     ]
     winner = {
         "overall": f"{picked[0]} or {picked[1]} (Confirm locally adapted release with district KVK)",
         "budget": "Certified Open-Pollinated / SAU variety where available (allows seed saving vs F1 hybrid)",
-        "condition_fit": f"Choose disease-tolerant {cname} variety matched to your sowing season ({crop.get('season', '')})",
-        "reason": f"In {cname}, variety performance depends heavily on local rainfall, soil pH ({crop.get('ph_range', '6.0-7.5')}), and market colour/shelf-life demand.",
-        "risks": "Detailed side-by-side head-to-head trial scores for every sub-variety depend on your state agricultural university's current season trials; do not rely on uncertified loose seed.",
-        "when_alternative": "Ask your nearby Krishi Vigyan Kendra (KVK) which of these varieties resists this year's dominant regional pest/virus.",
+        "condition_fit": f"Choose disease-tolerant {cname} variety matched to your sowing season ({cf['season']})",
+        "reason": f"In {cname}, variety choice depends on trait fit ({picked_objs[0]['features'] or 'yield stability'}), soil pH ({cf['soil_ph']}), and mandi colour/shelf-life demand.",
+        "risks": "Head-to-head seasonal yield varies by micro-climate and pest race; do not rely on uncertified loose seed.",
+        "when_alternative": "Ask your nearby Krishi Vigyan Kendra (KVK) which of these varieties performs best against this year's regional diseases.",
     }
     return {
         "category": "varieties",

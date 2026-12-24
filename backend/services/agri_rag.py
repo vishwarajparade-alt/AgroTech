@@ -38,63 +38,61 @@ DISTRICT_DATA: Dict[str, Any] = _load_json(DISTRICT_PROD_PATH, {})
 # Multilingual Aliases (English + Hindi + Marathi + Romanized terms)
 # ---------------------------------------------------------------------------
 CROP_ALIASES: Dict[str, List[str]] = {
-    "onion": ["onion", "onions", "kanda", "pyaj", "pyaz", "कांदा", "प्याज", "कांदे"],
-    "tomato": ["tomato", "tomatoes", "tamatar", "टमाटर", "टोमॅटो"],
-    "potato": ["potato", "potatoes", "aloo", "batata", "आलू", "बटाटा"],
-    "brinjal": ["brinjal", "eggplant", "baingan", "vangi", "बैंगन", "वांगी", "वांगे"],
-    "rice": ["rice", "paddy", "dhan", "bhat", "chawal", "धान", "भात", "चावल", "तांदूळ"],
     "wheat": ["wheat", "gehu", "gehun", "gahu", "गेहूं", "गहू", "गेहूँ"],
+    "rice": ["rice", "paddy", "dhan", "bhat", "chawal", "धान", "भात", "चावल", "तांदूळ"],
+    "maize": ["maize", "corn", "makka", "maka", "मक्का", "मका"],
     "soybean": ["soybean", "soyabean", "soya", "सोयाबीन"],
     "cotton": ["cotton", "kapas", "kapus", "कपास", "कापूस"],
     "sugarcane": ["sugarcane", "ganna", "oos", "us", "ऊस", "गन्ना"],
-    "maize": ["maize", "corn", "makka", "maka", "मक्का", "मका"],
-    "gram": ["gram", "chickpea", "chana", "harbhara", "चना", "हरभरा"],
-    "tur": ["tur", "arhar", "pigeon pea", "pigeonpea", "toor", "तूर", "अरहर", "तुअर"],
+    "chickpea": ["chickpea", "gram", "chana", "harbhara", "bengal gram", "चना", "हरभरा"],
+    "pigeon_pea": ["pigeon pea", "pigeonpea", "tur", "arhar", "toor", "तूर", "अरहर", "तुअर"],
     "groundnut": ["groundnut", "peanut", "moongfali", "bhuimug", "मूंगफली", "भुईमूग"],
+    "mustard": ["mustard", "rapeseed", "sarson", "mohri", "सरसों", "मोहरी"],
+    "tomato": ["tomato", "tomatoes", "tamatar", "टमाटर", "टोमॅटो"],
+    "onion": ["onion", "onions", "kanda", "pyaj", "pyaz", "pyaaz", "कांदा", "प्याज", "कांदे"],
+    "potato": ["potato", "potatoes", "aloo", "batata", "आलू", "बटाटा"],
+    "green_chilli": ["chilli", "chillies", "chili", "green chilli", "mirch", "mirchi", "मिर्च", "मिरची"],
+    "brinjal": ["brinjal", "eggplant", "baingan", "vangi", "बैंगन", "वांगी", "वांगे"],
+    "cabbage": ["cabbage", "patta gobhi", "kobi", "पत्ता गोभी", "कोबी"],
+    "cauliflower": ["cauliflower", "phool gobhi", "फूलगोभी", "फ्लॉवर"],
+    "okra": ["okra", "ladyfinger", "bhindi", "bhendi", "भिंडी", "भेंडी"],
+    "garlic": ["garlic", "lahsun", "lasun", "lehsun", "लहसुन", "लसूण"],
     "mango": ["mango", "mangoes", "aam", "amba", "आम", "आंबा"],
-    "banana": ["banana", "bananas", "kela", "keli", "केला", "केळी"],
-    "grapes": ["grape", "grapes", "angoor", "draksha", "अंगूर", "द्राक्षे", "द्राक्ष"],
+    "banana": ["banana", "bananas", "kela", "keli", "kele", "केला", "केळी"],
     "pomegranate": ["pomegranate", "anar", "dalimb", "अनार", "डाळिंब"],
-    "orange": ["orange", "nagpur orange", "santra", "santri", "संतरा", "संत्रा", "संत्री"],
+    "grapes": ["grape", "grapes", "angoor", "draksha", "अंगूर", "द्राक्षे", "द्राक्ष"],
+    "watermelon": ["watermelon", "tarbooj", "kalingad", "तरबूज", "कलिंगड"],
+    "guava": ["guava", "amrood", "peru", "अमरूद", "पेरू"],
     "papaya": ["papaya", "papita", "papai", "पपीता", "पपई"],
-    "chilli": ["chilli", "chillies", "chili", "mirch", "mirchi", "मिर्च", "मिरची"],
+    "sorghum": ["sorghum", "jowar", "jwari", "ज्वार", "ज्वारी"],
+    "pearl_millet": ["pearl millet", "bajra", "bajri", "बाजरा", "बाजरी"],
+    "green_gram": ["green gram", "moong", "mung", "mug", "मूंग", "मूग"],
+    "turmeric": ["turmeric", "haldi", "halad", "हल्दी", "हळद"],
     "capsicum": ["capsicum", "bell pepper", "shimla mirch", "शिमला मिर्च", "ढोबळी मिरची"],
     "cucumber": ["cucumber", "kheera", "kakdi", "खीरा", "काकडी"],
-    "okra": ["okra", "ladyfinger", "bhindi", "bhendi", "भिंडी", "भेंडी"],
-    "cabbage": ["cabbage", "patta gobhi", "kobi", "पत्ता गोभी", "कोबी"],
-    "cauliflower": ["cauliflower", "phool gobhi", "flower", "फूलगोभी", "फ्लॉवर"],
-    "garlic": ["garlic", "lahsun", "lasun", "लहसुन", "लसूण"],
-    "ginger": ["ginger", "adrak", "ale", "अदरक", "आले"],
-    "turmeric": ["turmeric", "haldi", "halad", "हल्दी", "हळद"],
-    "jowar": ["jowar", "sorghum", "jwari", "ज्वार", "ज्वारी"],
-    "bajra": ["bajra", "pearl millet", "bajri", "बाजरा", "बाजरी"],
-    "moong": ["moong", "mung", "green gram", "mug", "मूंग", "मूग"],
-    "urad": ["urad", "black gram", "udid", "उड़द", "उडीद"],
-    "mustard": ["mustard", "sarson", "mohri", "सरसों", "मोहरी"],
-    "sunflower": ["sunflower", "surajmukhi", "suryaphul", "सूरजमुखी", "सूर्यफूल"],
-    "watermelon": ["watermelon", "tarbooj", "kalingad", "तरबूज", "कलिंगड"],
-    "muskmelon": ["muskmelon", "kharbooja", "kharbuj", "खरबूजा", "खरबूज"],
-    "guava": ["guava", "amrood", "peru", "अमरूद", "पेरू"],
-    "lemon": ["lemon", "nimbu", "limbu", "नींबू", "लिंबू"],
-    "sapota": ["sapota", "chikoo", "chiku", "चीकू", "चिकू"],
-    "custardapple": ["custard apple", "sitaphal", "सीताफल", "सिताफळ"],
-    "coconut": ["coconut", "nariyal", "naral", "नारियल", "नारळ"],
-    "bittergourd": ["bitter gourd", "karela", "karle", "करेला", "कारले"],
-    "bottlegourd": ["bottle gourd", "lauki", "dudhi", "लौकी", "दुधी भोपळा"],
-    "ridgegourd": ["ridge gourd", "turai", "dodka", "तोरई", "दोडका"],
     "spinach": ["spinach", "palak", "पालक"],
-    "fenugreek": ["fenugreek", "methi", "मेथी"],
-    "coriander": ["coriander", "dhania", "kothimbir", "धनिया", "कोथिंबीर"],
-    "carrot": ["carrot", "gajar", "गाजर"],
-    "radish": ["radish", "mooli", "mula", "मूली", "मुळा"],
-    "beetroot": ["beetroot", "chukandar", "बीट"],
-    "sweetpotato": ["sweet potato", "shakarkand", "ratale", "शकरकंद", "रताळे"],
-    "peas": ["peas", "matar", "watana", "मटर", "वाटाणा"],
-    "frenchbeans": ["french beans", "beans", "shravan ghevda", "फरसबी", "घेवडा"],
+    "green_peas": ["green peas", "peas", "matar", "watana", "मटर", "वाटाणा"],
+    "citrus_orange": ["orange", "nagpur orange", "mandarin", "santra", "santri", "संतरा", "संत्रा", "संत्री"],
+    "custard_apple": ["custard apple", "sitaphal", "सीताफल", "सिताफळ"],
+    "dragon_fruit": ["dragon fruit", "kamalam", "pitaya", "ड्रैगन फ्रूट"],
     "tea": ["tea", "chai", "चाय", "चहा"],
     "coffee": ["coffee", "कॉफी"],
-    "marigold": ["marigold", "genda", "zendu", "गेंदा", "झेंडू"],
-    "rose": ["rose", "gulab", "गुलाब"],
+    "black_gram": ["black gram", "urad", "udid", "उड़द", "उडीद"],
+    "lentil": ["lentil", "masoor", "मसूर"],
+    "finger_millet": ["finger millet", "ragi", "nachni", "नाचणी", "रागी"],
+    "coconut": ["coconut", "nariyal", "naral", "नारियल", "नारळ"],
+    "ginger": ["ginger", "adrak", "ale", "अदरक", "आले"],
+    "cardamom": ["cardamom", "elaichi", "वेलची", "इलायची"],
+    "black_pepper": ["black pepper", "kali mirch", "काळी मिरी"],
+    "sesame": ["sesame", "til", "तीळ", "तिल"],
+    "jute": ["jute", "patson", "जूट"],
+    "apple": ["apple", "seb", "सफरचंद", "सेब"],
+    "bottle_gourd": ["bottle gourd", "lauki", "dudhi", "लौकी", "दुधी भोपळा"],
+    "bitter_gourd": ["bitter gourd", "karela", "karle", "करेला", "कारले"],
+    "barley": ["barley", "jau", "जौ"],
+    "cashew": ["cashew", "kaju", "काजू"],
+    "cumin": ["cumin", "jeera", "जिरे", "जीरा"],
+    "coriander": ["coriander", "dhania", "kothimbir", "धनिया", "कोथिंबीर"],
 }
 
 
@@ -156,25 +154,135 @@ def _word_match(term: str, text: str) -> bool:
     return bool(re.search(rf"(?<![a-z0-9]){re.escape(term.lower())}(?![a-z0-9])", text.lower()))
 
 
+def get_crop_aliases(crop: Dict[str, Any]) -> List[str]:
+    cid = str(crop.get("id", "")).lower()
+    cname = str(crop.get("name", "")).lower()
+    base_name = re.sub(r"\s*\(.*?\)", "", cname).strip()
+    local = str(crop.get("local_names", "")).lower()
+    aliases = set(CROP_ALIASES.get(cid, [])) | {cid, cid.replace("_", " "), cname, base_name}
+    for part in re.split(r"[/,]", local):
+        part = part.strip()
+        if len(part) >= 2:
+            aliases.add(part)
+    return [a for a in aliases if a]
+
+
 def find_crops_in_query(query: str, max_results: int = 3) -> List[Dict[str, Any]]:
-    """Find up to `max_results` matching crops in crop_catalog.json using word-boundary aliases."""
-    found: List[Dict[str, Any]] = []
-    seen_ids = set()
+    """Find up to `max_results` matching crops sorted by specificity (longest alias first)."""
+    scored: List[Tuple[int, Dict[str, Any]]] = []
     q_lower = (query or "").lower()
 
     for crop in CROP_CATALOG:
+        best_len = 0
+        for alias in get_crop_aliases(crop):
+            if _word_match(alias, q_lower) or _word_match(alias, query):
+                best_len = max(best_len, len(alias))
+        if best_len > 0:
+            scored.append((best_len, crop))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    found: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for _, crop in scored:
         cid = str(crop.get("id", "")).lower()
-        cname = str(crop.get("name", "")).lower()
-        aliases = set(CROP_ALIASES.get(cid, []))
-        aliases.add(cname)
-        aliases.add(cid)
-        if any(_word_match(alias, q_lower) or _word_match(alias, query) for alias in aliases if alias):
-            if cid not in seen_ids:
-                seen_ids.add(cid)
-                found.append(crop)
-                if len(found) >= max_results:
-                    break
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            found.append(crop)
+            if len(found) >= max_results:
+                break
     return found
+
+
+def extract_varieties(crop: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Normalize crop['varieties'] whether items are dicts {'name','features'} or strings."""
+    raw = crop.get("varieties") or []
+    out: List[Dict[str, str]] = []
+    for item in raw:
+        if isinstance(item, dict) and item.get("name"):
+            out.append({"name": str(item["name"]), "features": str(item.get("features", ""))})
+        elif isinstance(item, str) and item.strip():
+            out.append({"name": item.strip(), "features": ""})
+    return out
+
+
+def extract_crop_fields(crop: Dict[str, Any]) -> Dict[str, Any]:
+    """Safely extract structured fields from crop_catalog.json schema."""
+    soil = crop.get("soil")
+    soil_type = soil.get("type", "Well-drained fertile loam") if isinstance(soil, dict) else str(soil or "Well-drained fertile loam")
+    soil_ph = soil.get("ph", "6.0 - 7.5") if isinstance(soil, dict) else str(crop.get("ph_range", "6.0 - 7.5"))
+
+    climate = crop.get("climate")
+    temp = climate.get("temperature", "20 - 32°C") if isinstance(climate, dict) else str(crop.get("temp_c", "20 - 32°C"))
+
+    water = crop.get("water")
+    if isinstance(water, dict):
+        water_req = water.get("requirement") or crop.get("water_need") or "Moderate irrigation"
+        water_method = water.get("method") or water.get("irrigation_method") or ""
+        stages = water.get("critical_stages") or []
+        water_summary = f"{water_req}" + (f" ({water_method})" if water_method else "")
+        if stages:
+            water_summary += f"; Critical stages: {', '.join(str(s) for s in stages[:3])}"
+    else:
+        water_summary = str(crop.get("irrigation") or crop.get("water_need") or "Critical stage irrigation")
+
+    sow = crop.get("sowing")
+    sow_summary = (
+        f"{sow.get('time', '')} (Seed rate: {sow.get('seed_rate', 'per KVK')}; Spacing: {sow.get('spacing', 'standard')})"
+        if isinstance(sow, dict) else ""
+    )
+
+    fert = crop.get("fertilizer")
+    if isinstance(fert, dict):
+        parts = []
+        if fert.get("npk"):
+            parts.append(f"NPK {fert['npk']}")
+        if fert.get("basal"):
+            parts.append(f"Basal: {fert['basal']}")
+        if fert.get("top_dressing"):
+            parts.append(f"Top-dress: {fert['top_dressing']}")
+        if fert.get("organic"):
+            parts.append(f"Organic: {fert['organic']}")
+        fert_text = "; ".join(parts) or "Apply per Soil Health Card"
+    else:
+        fert_text = str(fert or "Apply based on Soil Health Card")
+
+    harv = crop.get("harvesting")
+    if isinstance(harv, dict):
+        harvest_indicators = harv.get("indicators", "Harvest at physiological maturity")
+        expected_yield = harv.get("expected_yield", "Varies by variety & season")
+    else:
+        harvest_indicators = str(crop.get("harvest", "Harvest at physiological maturity"))
+        expected_yield = str(crop.get("expected_yield", "Varies by variety & season"))
+
+    stor = crop.get("storage")
+    storage_text = (
+        f"{stor.get('curing_drying', '')} (Shelf life: {stor.get('shelf_life', 'N/A')})"
+        if isinstance(stor, dict) else ""
+    )
+
+    varieties = extract_varieties(crop)
+    pests, diseases = extract_pests_and_diseases(crop)
+    return {
+        "name": crop.get("name", "Crop"),
+        "local_names": crop.get("local_names", ""),
+        "season": crop.get("season", "Consult local KVK"),
+        "duration": crop.get("duration", "Depends on variety"),
+        "soil_type": soil_type,
+        "soil_ph": soil_ph,
+        "temp": temp,
+        "sow_summary": sow_summary,
+        "water_summary": water_summary,
+        "water_need": crop.get("water_need", "Moderate"),
+        "fert_text": fert_text,
+        "varieties": varieties,
+        "varieties_str": ", ".join(v["name"] for v in varieties[:5]) or "Consult district KVK for certified varieties",
+        "pests": pests,
+        "diseases": diseases,
+        "harvest_indicators": harvest_indicators,
+        "expected_yield": expected_yield,
+        "storage_text": storage_text,
+        "market_tips": crop.get("market_tips", ""),
+    }
 
 
 def extract_pests_and_diseases(crop: Dict[str, Any]) -> Tuple[List[str], List[Dict[str, Any]]]:
@@ -182,20 +290,18 @@ def extract_pests_and_diseases(crop: Dict[str, Any]) -> Tuple[List[str], List[Di
     pests: List[str] = []
     diseases: List[Dict[str, Any]] = []
     if isinstance(pd, dict):
-        for item in pd.get("major_pests", []):
-            if isinstance(item, dict) and item.get("name"):
-                pests.append(f"{item['name']} (Control: {item.get('control', 'Consult KVK')})")
-            elif isinstance(item, str):
-                pests.append(item)
-        for item in pd.get("diseases", []):
-            if isinstance(item, dict) and item.get("name"):
-                diseases.append(item)
-        if not diseases:
-            for d in pd.get("major_diseases", []):
-                if isinstance(d, dict) and d.get("name"):
-                    diseases.append(d)
-                elif isinstance(d, str):
-                    diseases.append({"name": d, "symptoms": "", "control": ""})
+        for key in ("pests", "major_pests"):
+            for item in pd.get(key, []):
+                if isinstance(item, dict) and item.get("name"):
+                    pests.append(f"{item['name']} (Control: {item.get('control', 'Consult KVK')})")
+                elif isinstance(item, str):
+                    pests.append(item)
+        for key in ("diseases", "major_diseases"):
+            for item in pd.get(key, []):
+                if isinstance(item, dict) and item.get("name"):
+                    diseases.append(item)
+                elif isinstance(item, str):
+                    diseases.append({"name": item, "symptoms": "", "control": ""})
     elif isinstance(pd, list):
         pests = [str(p) for p in pd]
     return pests, diseases
@@ -359,12 +465,13 @@ AGRI_KNOWLEDGE_TOPICS: List[Dict[str, Any]] = [
         "title": "Agricultural Credit, KCC & Crop Insurance",
         "source": "RBI / NABARD / PMFBY Official Guidelines",
         "keywords": [
-            "loan", "credit", "kcc", "insurance", "claim", "premium", "interest", "bank", "nabard",
-            "कर्ज", "ऋण", "बीमा", "केसीसी", "पीक विमा", "बँक कर्ज",
+            "loan", "credit", "kcc", "kisan credit card", "insurance", "pmfby", "fasal bima",
+            "claim", "premium", "interest", "bank", "nabard", "e-nwr", "enwr", "warehouse",
+            "pledge", "hailstorm", "कर्ज", "ऋण", "बीमा", "केसीसी", "पीक विमा", "बँक कर्ज",
         ],
         "summary": (
             "Formal farm credit and insurance protect farmers from high-interest informal debt and weather shocks:\n"
-            "• **Kisan Credit Card (KCC)**: Covers seeds, fertilizer, labour, dairy/poultry/fishery working capital. Apply at your rural/cooperative/public bank with 7/12 extract (land record), Aadhaar, and bank passbook. Up to ₹1.6 lakh is collateral-free per RBI norms.\n"
+            "• **Kisan Credit Card (KCC)**: Covers seeds, fertilizer, labour, dairy/poultry/fishery working capital. Apply at your rural/cooperative/public bank with 7/12 extract (land record), Aadhaar, and bank passbook. Short-term credit up to ₹3 lakh carries an effective **4% interest rate** on timely repayment (up to ₹1.6 lakh collateral-free per RBI norms).\n"
             "• **PMFBY Crop Insurance**: Covers prevented sowing, standing-crop natural calamities, and post-harvest loss (up to 14 days for cut-and-spread crops). **Report localized damage (hail, unseasonal rain, inundation) within 72 hours** on the **Krishi Rakshak helpline 14447** or Crop Insurance app.\n"
             "• **Pledge Finance (e-NWR)**: Store dry grain in WDRA-registered warehouses to get short-term bank loans instead of selling at harvest-time distress prices."
         ),
@@ -374,8 +481,8 @@ AGRI_KNOWLEDGE_TOPICS: List[Dict[str, Any]] = [
         "title": "Weather, Climate Risk & Contingent Cropping",
         "source": "IMD Agromet Advisories & ICAR-CRIDA",
         "keywords": [
-            "weather", "rain", "rainfall", "monsoon", "temperature", "heat", "frost", "cold wave",
-            "hail", "wind", "climate", "forecast", "dry spell", "humidity",
+            "weather", "rain", "rainfall", "monsoon", "temperature", "heat", "heatwave", "frost",
+            "cold wave", "hail", "wind", "climate", "forecast", "dry spell", "humidity", "protect",
             "मौसम", "बारिश", "धूप", "ठंड", "पाला", "हवामान", "पाऊस", "गारपीट", "तापमान",
         ],
         "summary": (
@@ -457,17 +564,26 @@ def _district_context_for_query(query: str, farmer: Optional[Dict[str, Any]]) ->
         return ""
 
     top_crops = []
-    crops_dict = rec.get("crops") or {}
+    crops_dict = rec.get("crops") if isinstance(rec.get("crops"), dict) else rec
     if isinstance(crops_dict, dict):
         sortable = []
         for cname, cdata in crops_dict.items():
-            latest = cdata.get("latest") if isinstance(cdata, dict) else None
-            prod = float(latest.get("production_tonnes", 0) or 0) if isinstance(latest, dict) else 0
-            sortable.append((prod, cname, latest))
+            if not isinstance(cdata, dict):
+                continue
+            if isinstance(cdata.get("latest"), dict):
+                latest = cdata["latest"]
+                prod = float(latest.get("production_tonnes", 0) or 0)
+                tag = f"{cname} ({latest.get('season', '')}, {latest.get('year', '')})".strip(", ")
+            else:
+                year_entries = [(str(y), v) for y, v in cdata.items() if isinstance(v, (int, float))]
+                if not year_entries:
+                    continue
+                year_entries.sort()
+                latest_yr, prod = year_entries[-1]
+                tag = f"{cname} ({latest_yr}: {prod})"
+            sortable.append((float(prod), tag))
         sortable.sort(reverse=True)
-        for prod, cname, latest in sortable[:5]:
-            if latest:
-                top_crops.append(f"{cname} ({latest.get('season', '')}, {latest.get('year', '')})")
+        top_crops = [tag for _, tag in sortable[:5]]
     if not top_crops:
         return ""
     return f"District Context ({target_district}, Maharashtra): Major recorded crops include {', '.join(top_crops)}."
@@ -475,23 +591,20 @@ def _district_context_for_query(query: str, farmer: Optional[Dict[str, Any]]) ->
 
 def format_crop_summary(crop: Dict[str, Any], market_info: Optional[Dict[str, Any]], language: str = "English") -> str:
     """Create a rich, farmer-friendly structured crop guide directly from verified catalog & market data."""
-    name = crop.get("name", "Crop")
-    season = crop.get("season", "Consult local KVK")
-    soil = crop.get("soil", "Well-drained fertile loam")
-    ph = crop.get("ph_range", "6.0 - 7.5")
-    temp = crop.get("temp_c", "20 - 32°C")
-    water = crop.get("irrigation", "Critical stage irrigation based on soil moisture")
-    duration = crop.get("duration", "Depends on variety")
-    fert = crop.get("fertilizer", {})
-    fert_text = (
-        f"Basal: {fert.get('basal', 'Per soil test')}; Top-dress: {fert.get('top_dressing', 'Split nitrogen')}"
-        if isinstance(fert, dict)
-        else str(fert or "Apply based on Soil Health Card")
-    )
-    varieties = ", ".join(crop.get("varieties", [])[:5]) or "Consult district KVK for locally adapted certified varieties"
-    pests, diseases = extract_pests_and_diseases(crop)
-    harvest = crop.get("harvest", "Harvest at physiological maturity and grade properly.")
-    yield_info = crop.get("expected_yield", "Varies by variety, season, and management")
+    f = extract_crop_fields(crop)
+    name = f["name"]
+    season = f["season"]
+    soil = f["soil_type"]
+    ph = f["soil_ph"]
+    temp = f["temp"]
+    water = f["water_summary"]
+    duration = f["duration"]
+    fert_text = f["fert_text"]
+    varieties = f["varieties_str"]
+    pests = f["pests"]
+    diseases = f["diseases"]
+    harvest = f["harvest_indicators"]
+    yield_info = f["expected_yield"]
 
     price_line = ""
     if market_info:
@@ -569,6 +682,12 @@ def _format_market_answer(crop_name: str, price_info: Dict[str, Any], crop_recor
     per_kg_max = round(price_info["max"] / 100.0, 1)
     src = price_info["source_label"]
 
+    if crop_record:
+        cf = extract_crop_fields(crop_record)
+        harv_note = cf["storage_text"] or cf["harvest_indicators"]
+    else:
+        harv_note = ""
+
     if language == "Marathi":
         lines = [
             f"📊 **{crop_name} — सद्य बाजारभाव व विक्री सल्ला**",
@@ -578,8 +697,8 @@ def _format_market_answer(crop_name: str, price_info: Dict[str, Any], crop_recor
             "",
             "💡 **शेतकऱ्यांसाठी विक्री सल्ला**: मालाची प्रतवारी (ग्रेडिंग) करून ओलावा योग्य ठेवल्यास उच्चतम दर मिळतात. विक्रीपूर्वी **e-NAM** पोर्टल व जवळच्या APMC बाजार समितीतील आजचा ताजा लिलाव दर तपासा.",
         ]
-        if crop_record and crop_record.get("harvest"):
-            lines.append(f"- **काढणी व साठवणूक टीप**: {crop_record['harvest']}")
+        if harv_note:
+            lines.append(f"- **काढणी व साठवणूक टीप**: {harv_note}")
         return "\n".join(lines)
 
     if language == "Hindi":
@@ -591,8 +710,8 @@ def _format_market_answer(crop_name: str, price_info: Dict[str, Any], crop_recor
             "",
             "💡 **बिक्री रणनीति**: बेहतर ग्रेडिंग और साफ-सफाई से मंडी में 10–15% अधिक दाम मिल सकते हैं। माल बेचने से पहले **e-NAM** या अपने नजदीकी APMC मंडी के ताजा बोली भाव की पुष्टि अवश्य करें।",
         ]
-        if crop_record and crop_record.get("harvest"):
-            lines.append(f"- **कटाई व भंडारण**: {crop_record['harvest']}")
+        if harv_note:
+            lines.append(f"- **कटाई व भंडारण**: {harv_note}")
         return "\n".join(lines)
 
     lines = [
@@ -603,8 +722,8 @@ def _format_market_answer(crop_name: str, price_info: Dict[str, Any], crop_recor
         "",
         "💡 **Selling Tips**: Clean grading by size/colour and proper moisture/curing before bringing produce to mandi helps secure Grade-A rates. Check live auction rates on **e-NAM (`enam.gov.in`)** or your local APMC mandi before dispatch, as daily prices fluctuate by arrivals and quality.",
     ]
-    if crop_record and crop_record.get("harvest"):
-        lines.append(f"- **Post-Harvest Note**: {crop_record['harvest']}")
+    if harv_note:
+        lines.append(f"- **Post-Harvest Note**: {harv_note}")
     return "\n".join(lines)
 
 
@@ -711,20 +830,20 @@ def retrieve_rag_context(
                 f"Market Price for {cname}: Avg ₹{price_info['avg']}/quintal (~₹{price_info['avg']/100:.1f}/kg), "
                 f"Min ₹{price_info['min']}/q, Max ₹{price_info['max']}/q. Source: {price_info['source_label']}."
             )
-        pests, diseases = extract_pests_and_diseases(crop)
-        fert = crop.get("fertilizer", {})
-        fert_str = f"Basal: {fert.get('basal')}; Top: {fert.get('top_dressing')}" if isinstance(fert, dict) else str(fert)
+        cf = extract_crop_fields(crop)
+        pests = cf["pests"]
+        diseases = cf["diseases"]
         d_summary = "; ".join(
             f"{d.get('name')}: {d.get('symptoms', '')} -> {d.get('control', '')}"
             for d in diseases[:3]
             if isinstance(d, dict) and d.get("name")
         )
         context_blocks.append(
-            f"Crop Catalog [{cname}]: Season={crop.get('season')}; Duration={crop.get('duration')}; "
-            f"Soil={crop.get('soil')} (pH {crop.get('ph_range')}); Temp={crop.get('temp_c')}; "
-            f"Irrigation={crop.get('irrigation')}; Varieties={', '.join(crop.get('varieties', [])[:5])}; "
-            f"Fertilizer={fert_str}; Pests={'; '.join(pests[:3])}; Diseases={d_summary}; "
-            f"Harvest={crop.get('harvest')}; Expected Yield={crop.get('expected_yield')}."
+            f"Crop Catalog [{cname}]: Season={cf['season']}; Duration={cf['duration']}; "
+            f"Soil={cf['soil_type']} (pH {cf['soil_ph']}); Temp={cf['temp']}; "
+            f"Sowing={cf['sow_summary']}; Water={cf['water_summary']}; Varieties={cf['varieties_str']}; "
+            f"Fertilizer={cf['fert_text']}; Pests={'; '.join(pests[:3])}; Diseases={d_summary}; "
+            f"Harvest={cf['harvest_indicators']}; Expected Yield={cf['expected_yield']}; Storage={cf['storage_text']}."
         )
 
     # Check if farmer asks for price of a crop not in catalog (e.g., generic alias)
@@ -780,28 +899,32 @@ def retrieve_rag_context(
         synthesized_answer = "\n".join([intro, "", *d_lines, *p_lines, safety])
     elif is_fertilizer_query and matched_crops:
         c = matched_crops[0]
-        fert = c.get("fertilizer", {})
-        fert_text = (
-            f"- **Basal (At Sowing/Planting)**: {fert.get('basal', 'Per soil test')}\n"
-            f"- **Top Dressing / Split**: {fert.get('top_dressing', 'Based on crop stage')}"
-            if isinstance(fert, dict) else f"- **Recommendation**: {fert}"
-        )
+        cf = extract_crop_fields(c)
         soil_topic = next((t for t in matched_topics if t["id"] == "fertilizers"), None)
         extra = f"\n\n{soil_topic['summary']}" if soil_topic else ""
         synthesized_answer = (
-            f"🧪 **{c['name']} — Nutrient & Fertilizer Schedule**\n"
-            f"- **Ideal Soil & pH**: {c.get('soil')} (pH {c.get('ph_range')})\n"
-            f"{fert_text}\n"
-            f"- **Irrigation Sync**: {c.get('irrigation')}"
+            f"🧪 **{cf['name']} — Nutrient & Fertilizer Schedule**\n"
+            f"- **Ideal Soil & pH**: {cf['soil_type']} (pH {cf['soil_ph']})\n"
+            f"- **Fertilizer Guide**: {cf['fert_text']}\n"
+            f"- **Irrigation Sync**: {cf['water_summary']}"
             f"{extra}"
         )
     elif matched_crops:
         c = matched_crops[0]
-        synthesized_answer = format_crop_summary(c, market_results.get(c.get("name", "")), resolved_lang)
-        if matched_topics and matched_topics[0]["id"] not in ("yield_seasons_general",):
-            synthesized_answer += "\n\n---\n" + _format_topic_answer(matched_topics[0], resolved_lang)
+        if matched_topics and matched_topics[0]["id"] in ("weather_climate", "soil_health", "govt_schemes", "loans_insurance", "organic_modern", "machinery"):
+            synthesized_answer = _format_topic_answer(matched_topics[0], resolved_lang) + "\n\n---\n" + format_crop_summary(c, market_results.get(c.get("name", "")), resolved_lang)
+        else:
+            synthesized_answer = format_crop_summary(c, market_results.get(c.get("name", "")), resolved_lang)
+            if matched_topics and matched_topics[0]["id"] not in ("yield_seasons_general",):
+                synthesized_answer += "\n\n---\n" + _format_topic_answer(matched_topics[0], resolved_lang)
     elif matched_topics:
         synthesized_answer = "\n\n".join(_format_topic_answer(t, resolved_lang) for t in matched_topics[:2])
+
+    if district_ctx:
+        if synthesized_answer:
+            synthesized_answer = f"{synthesized_answer}\n\n📍 *{district_ctx}*"
+        else:
+            synthesized_answer = f"📍 **{district_ctx}**\n\nAsk me about cultivating any of these crops, their mandi prices, or pest & fertilizer schedules."
 
     return {
         "language": resolved_lang,
