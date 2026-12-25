@@ -33,11 +33,9 @@ from typing import Any, Dict, Literal, Optional, Tuple
 import httpx
 from fastapi import HTTPException
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
-except Exception:
-    pass
+from config import ENV_PATH, sync_backend_env
+
+sync_backend_env()
 
 OTP_TTL_SECONDS = int(os.getenv("OTP_TTL_SECONDS", "300"))          # 5 minutes
 OTP_COOLDOWN_SECONDS = int(os.getenv("OTP_COOLDOWN_SECONDS", "60")) # 60s resend cooldown
@@ -91,6 +89,7 @@ def mask_contact(channel: Literal["email", "mobile"], target: str) -> str:
 
 
 def get_provider_capabilities() -> Dict[str, bool]:
+    sync_backend_env()
     smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
     smtp_ready = bool(smtp_host and os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASSWORD", "").strip())
     resend_ready = bool(os.getenv("RESEND_API_KEY", "").strip())
@@ -107,6 +106,7 @@ def get_provider_capabilities() -> Dict[str, bool]:
 
 
 def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) -> None:
+    sync_backend_env()
     subject = f"AgroTech AI — Your Verification OTP ({purpose_label})"
     body = (
         f"Namaste,\n\n"
@@ -233,6 +233,7 @@ def normalize_indian_mobile(raw_mobile: str) -> str:
 
 
 def _send_real_sms_otp(mobile_input: str, code: str, purpose_label: str) -> None:
+    sync_backend_env()
     mobile_10 = normalize_indian_mobile(mobile_input)
     if len(mobile_10) != 10 or mobile_10[0] not in "6789":
         raise HTTPException(

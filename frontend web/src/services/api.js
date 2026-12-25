@@ -1,11 +1,20 @@
 import axios from 'axios'
 
-// Base URL for the future FastAPI backend. Swap via VITE_API_BASE_URL at build time.
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+const RAW_API_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
+
+// Trim whitespace/trailing slashes so relative endpoints always join cleanly.
+export const API_BASE_URL = String(RAW_API_URL).trim().replace(/\/+$/, '')
+
+export const isProductionMissingBackendUrl = () => {
+  if (typeof window === 'undefined') return false
+  const isPublicHttps = window.location.protocol === 'https:' && !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname)
+  const pointsToLocal = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(API_BASE_URL)
+  return isPublicHttps && pointsToLocal
+}
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 10000,
+  timeout: 30000,
   headers: { 'Content-Type': 'application/json' },
 })
 
@@ -22,8 +31,19 @@ apiClient.interceptors.request.use((config) => {
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
-    // Centralized place to handle 401s, network errors, etc. once the
-    // real backend is connected.
+    // Turn raw Axios "Network Error" / timeout failures into clear, actionable messages
+    if (!error?.response) {
+      if (isProductionMissingBackendUrl()) {
+        error.message =
+          'Backend API URL (VITE_API_BASE_URL) is not configured for this production site. Connect the deployed HTTPS FastAPI URL in Vercel.'
+      } else if (error?.code === 'ECONNABORTED') {
+        error.message =
+          'The server took too long to respond (waking up or slow network). Please try again in a few seconds.'
+      } else {
+        error.message =
+          'Unable to connect to the AgroTech AI server. Check your internet connection or try again shortly.'
+      }
+    }
     return Promise.reject(error)
   }
 )

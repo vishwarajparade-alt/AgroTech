@@ -3,10 +3,14 @@ services:
     name: agrotech-ai-backend
     runtime: python
     rootDir: backend
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r requirements-render.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: CORS_ORIGINS
+        value: https://agrotech-xi-blond.vercel.app
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT
@@ -19,11 +23,13 @@ services:
         sync: false
       - key: AGROTECH_AUTH_SECRET
         generateValue: true
-      - key: CORS_ORIGINS
-        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: HF_TOKEN
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: DATA_GOV_IN_API_KEY
         sync: false
       - key: TWILIO_ACCOUNT_SID
         sync: false

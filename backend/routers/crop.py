@@ -388,6 +388,8 @@ def _format_number(value: Optional[float], suffix: str = "") -> Optional[str]:
 def _farm_area_acres(value: Optional[str]) -> Optional[float]:
     """Convert a farmer's entered farm area to acres when its unit is known."""
     text = _clean(value)
+    if not text:
+        return None
     match = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*([a-zA-Z]+)?", text)
     if not match:
         return None

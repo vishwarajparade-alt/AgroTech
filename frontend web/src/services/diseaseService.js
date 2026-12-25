@@ -18,7 +18,7 @@ export async function analyzeLeafImage(file, crop = '', language = 'English', fa
       found: false,
       status: 'error',
       message: 'Could not connect to the AgroTech AI diagnosis server.',
-      explanation: 'Please check that the backend server is running on port 8000 and try again.',
+      explanation: 'Please check your internet connection or confirm the AgroTech AI backend service is online, then try again.',
       guidance: [
         'Verify your network connection.',
         'Ensure the AgroTech AI API backend is running.',
@@ -44,7 +44,7 @@ export async function diagnoseBySymptoms({ crop = '', description = '', language
       message: 'Could not process symptom analysis.',
       explanation: 'Server connection error. Please verify the backend is running.',
       guidance: [
-        'Check that the backend is active on port 8000.',
+        'Confirm the AgroTech AI API backend is reachable over HTTPS.',
         'Try rephrasing your symptom description.',
       ],
     }

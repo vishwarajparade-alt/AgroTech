@@ -1,10 +1,22 @@
 import os
 from pathlib import Path
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
-# Load .env file from backend directory
-env_path = Path(__file__).resolve().parent / ".env"
-load_dotenv(dotenv_path=env_path)
+# Exact backend/.env path regardless of current working directory
+ENV_PATH = Path(__file__).resolve().parent / ".env"
+
+
+def sync_backend_env() -> Path:
+    """Load backend/.env and fill any missing or empty os.environ keys without overwriting non-empty host vars."""
+    if ENV_PATH.exists():
+        load_dotenv(dotenv_path=ENV_PATH, override=False)
+        for key, value in dotenv_values(ENV_PATH).items():
+            if value is not None and value.strip() and not os.getenv(key, "").strip():
+                os.environ[key] = value.strip()
+    return ENV_PATH
+
+
+sync_backend_env()
 
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()

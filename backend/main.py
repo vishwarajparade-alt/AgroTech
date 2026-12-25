@@ -23,8 +23,10 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Enable CORS for Vite local dev, Vercel production/previews, and configured CORS_ORIGINS
+# Enable CORS for Vite local dev, Vercel production domain, Vercel previews, and configured CORS_ORIGINS
 _DEFAULT_ALLOWED_ORIGINS = [
+    "https://agrotech-xi-blond.vercel.app",
+    "https://agrotech.vercel.app",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
     "http://localhost:4173",
@@ -33,11 +35,11 @@ _DEFAULT_ALLOWED_ORIGINS = [
 ]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_DEFAULT_ALLOWED_ORIGINS,
+    allow_origins=list(dict.fromkeys(_DEFAULT_ALLOWED_ORIGINS)),
     allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Origin"],
 )
 
 # Serve locally downloaded crop and disease images
