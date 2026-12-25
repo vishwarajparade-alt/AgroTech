@@ -19,9 +19,11 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import smtplib
+import socket
 import ssl
 import tempfile
 import time
@@ -36,6 +38,14 @@ from fastapi import HTTPException
 from config import ENV_PATH, sync_backend_env
 
 sync_backend_env()
+
+logger = logging.getLogger("agrotech.smtp")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logger.addHandler(_handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 
 OTP_TTL_SECONDS = int(os.getenv("OTP_TTL_SECONDS", "300"))          # 5 minutes
 OTP_COOLDOWN_SECONDS = int(os.getenv("OTP_COOLDOWN_SECONDS", "60")) # 60s resend cooldown
@@ -88,72 +98,361 @@ def mask_contact(channel: Literal["email", "mobile"], target: str) -> str:
     return f"+91 {'*' * 6}{digits[-4:]}" if len(digits) >= 4 else "****"
 
 
+def _clean_env(name: str, default: str = "", strip_quotes: bool = True) -> str:
+    val = os.getenv(name, default).strip()
+    if strip_quotes and len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1].strip()
+    return val
+
+
+def _read_smtp_config() -> Dict[str, Any]:
+    sync_backend_env()
+    smtp_host = _clean_env("SMTP_HOST", "smtp.gmail.com") or "smtp.gmail.com"
+    port_raw = _clean_env("SMTP_PORT", "587") or "587"
+    try:
+        smtp_port = int(port_raw)
+    except ValueError as exc:
+        logger.error("Invalid SMTP_PORT configuration: port_raw=%r", port_raw)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Invalid SMTP_PORT value ({port_raw!r}) on the server. Expected 587 or 465.",
+        ) from exc
+
+    smtp_user = _clean_env("SMTP_USER", "")
+    smtp_pass_raw = os.getenv("SMTP_PASSWORD", "").strip()
+    if "gmail.com" in smtp_host.lower():
+        if len(smtp_pass_raw) >= 2 and smtp_pass_raw[0] == smtp_pass_raw[-1] and smtp_pass_raw[0] in ('"', "'"):
+            smtp_pass_raw = smtp_pass_raw[1:-1].strip()
+        # Google displays 16-char App Passwords in 4x4 groups with spaces; normalize spaces cleanly.
+        smtp_pass = "".join(smtp_pass_raw.split())
+    else:
+        smtp_pass = smtp_pass_raw
+
+    from_addr = _clean_env("SMTP_FROM_EMAIL", "") or (f"AgroTech AI <{smtp_user}>" if smtp_user else "")
+    use_ssl = _clean_env("SMTP_USE_SSL", "false").lower() == "true" or smtp_port == 465
+    use_tls = _clean_env("SMTP_USE_TLS", "true").lower() != "false"
+    return {
+        "host": smtp_host,
+        "port": smtp_port,
+        "user": smtp_user,
+        "password": smtp_pass,
+        "from_addr": from_addr,
+        "use_ssl": use_ssl,
+        "use_tls": use_tls,
+    }
+
+
 def get_provider_capabilities() -> Dict[str, bool]:
     sync_backend_env()
-    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
-    smtp_ready = bool(smtp_host and os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASSWORD", "").strip())
-    resend_ready = bool(os.getenv("RESEND_API_KEY", "").strip())
+    smtp_host = _clean_env("SMTP_HOST", "smtp.gmail.com") or "smtp.gmail.com"
+    smtp_ready = bool(smtp_host and _clean_env("SMTP_USER", "") and os.getenv("SMTP_PASSWORD", "").strip())
+    resend_ready = bool(_clean_env("RESEND_API_KEY", ""))
     twilio_ready = bool(
-        os.getenv("TWILIO_ACCOUNT_SID", "").strip()
-        and os.getenv("TWILIO_AUTH_TOKEN", "").strip()
-        and os.getenv("TWILIO_FROM_NUMBER", "").strip()
+        _clean_env("TWILIO_ACCOUNT_SID", "")
+        and _clean_env("TWILIO_AUTH_TOKEN", "")
+        and _clean_env("TWILIO_FROM_NUMBER", "")
     )
-    webhook_sms_ready = bool(os.getenv("SMS_WEBHOOK_URL", "").strip())
+    webhook_sms_ready = bool(_clean_env("SMS_WEBHOOK_URL", ""))
     return {
         "email": smtp_ready or resend_ready,
         "sms": twilio_ready or webhook_sms_ready,
     }
 
 
-def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) -> None:
-    sync_backend_env()
-    subject = f"AgroTech AI — Your Verification OTP ({purpose_label})"
-    body = (
-        f"Namaste,\n\n"
-        f"Your AgroTech AI verification code for {purpose_label} is:\n\n"
-        f"    {code}\n\n"
-        f"This OTP is valid for {OTP_TTL_SECONDS // 60} minutes. "
-        f"Do not share this code with anyone.\n\n"
-        f"— AgroTech AI Security Team"
+def _sanitize_error_text(exc: BaseException, smtp_pass: str = "") -> str:
+    parts = [type(exc).__name__]
+    smtp_err = getattr(exc, "smtp_error", None)
+    if isinstance(smtp_err, bytes):
+        raw_text = smtp_err.decode("utf-8", errors="replace")
+    elif smtp_err is not None:
+        raw_text = str(smtp_err)
+    else:
+        raw_text = str(exc)
+
+    cleaned = " ".join(raw_text.split())
+    if smtp_pass:
+        cleaned = cleaned.replace(smtp_pass, "[REDACTED]")
+        b64_pw = base64.b64encode(smtp_pass.encode("utf-8")).decode("ascii")
+        if b64_pw:
+            cleaned = cleaned.replace(b64_pw, "[REDACTED]")
+    if cleaned:
+        parts.append(cleaned[:240])
+    return ": ".join(parts)
+
+
+def _connect_ipv4_first(host: str, port: int, timeout: Optional[float]) -> Tuple[socket.socket, str]:
+    """Prefer IPv4 TCP sockets so hosts without IPv6 routing don't stall/fail with ENETUNREACH."""
+    last_err: Optional[OSError] = None
+    ipv4_entries = []
+    try:
+        ipv4_entries = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+    except OSError as exc:
+        last_err = exc
+
+    for af, socktype, proto, _canon, sa in ipv4_entries:
+        sock = None
+        try:
+            sock = socket.socket(af, socktype, proto)
+            if timeout is not None:
+                sock.settimeout(timeout)
+            sock.connect(sa)
+            return sock, str(sa[0])
+        except OSError as exc:
+            last_err = exc
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+    # Fallback to system address resolution if IPv4 lookup yielded nothing or failed
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+        peer = sock.getpeername()
+        return sock, str(peer[0]) if peer else "unknown"
+    except OSError as exc:
+        if last_err is not None and isinstance(exc, OSError):
+            raise last_err from exc
+        raise
+
+
+class _IPv4SMTP(smtplib.SMTP):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.last_peer_ip = "unknown"
+        super().__init__(*args, **kwargs)
+
+    def _get_socket(self, host: str, port: int, timeout: Optional[float]) -> socket.socket:
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking HTTP/SMTP timeout")
+        sock, peer_ip = _connect_ipv4_first(host, port, timeout)
+        self.last_peer_ip = peer_ip
+        return sock
+
+
+class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.last_peer_ip = "unknown"
+        super().__init__(*args, **kwargs)
+
+    def _get_socket(self, host: str, port: int, timeout: Optional[float]) -> socket.socket:
+        if timeout is not None and not timeout:
+            raise ValueError("Non-blocking HTTP/SMTP timeout")
+        sock, peer_ip = _connect_ipv4_first(host, port, timeout)
+        self.last_peer_ip = peer_ip
+        try:
+            return self.context.wrap_socket(sock, server_hostname=self._host)
+        except Exception:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            raise
+
+
+class _SmtpAttemptError(Exception):
+    def __init__(
+        self,
+        stage: str,
+        host: str,
+        port: int,
+        mode: str,
+        peer_ip: str,
+        original: BaseException,
+    ) -> None:
+        self.stage = stage
+        self.host = host
+        self.port = port
+        self.mode = mode
+        self.peer_ip = peer_ip
+        self.original = original
+        super().__init__(f"{stage} on {host}:{port} ({mode})")
+
+
+def _attempt_smtp_delivery(
+    host: str,
+    port: int,
+    use_ssl: bool,
+    use_tls: bool,
+    user: str,
+    password: str,
+    msg: EmailMessage,
+    timeout: float = 10.0,
+) -> Dict[str, Any]:
+    context = ssl.create_default_context()
+    mode = "SSL" if use_ssl else ("STARTTLS" if use_tls else "PLAIN")
+    stage = "tcp_connect"
+    peer_ip = "unknown"
+    try:
+        if use_ssl:
+            with _IPv4SMTP_SSL(host, port, timeout=timeout, context=context) as server:
+                peer_ip = server.last_peer_ip
+                stage = "login"
+                server.login(user, password)
+                stage = "send_message"
+                server.send_message(msg)
+        else:
+            with _IPv4SMTP(host, port, timeout=timeout) as server:
+                peer_ip = server.last_peer_ip
+                stage = "ehlo_initial"
+                server.ehlo()
+                if use_tls:
+                    stage = "starttls"
+                    server.starttls(context=context)
+                    stage = "ehlo_tls"
+                    server.ehlo()
+                stage = "login"
+                server.login(user, password)
+                stage = "send_message"
+                server.send_message(msg)
+        return {"host": host, "port": port, "mode": mode, "peer_ip": peer_ip}
+    except Exception as exc:
+        raise _SmtpAttemptError(stage, host, port, mode, peer_ip, exc) from exc
+
+
+def _send_via_smtp_with_diagnostics(
+    cfg: Dict[str, Any],
+    msg: EmailMessage,
+    recipient_masked: str,
+    purpose_label: str,
+) -> Dict[str, Any]:
+    host = cfg["host"]
+    port = cfg["port"]
+    use_ssl = cfg["use_ssl"]
+    use_tls = cfg["use_tls"]
+    user = cfg["user"]
+    password = cfg["password"]
+
+    attempts_plan = [(host, port, use_ssl, use_tls)]
+    if host.lower() == "smtp.gmail.com":
+        if port == 587 and not use_ssl:
+            attempts_plan.append(("smtp.gmail.com", 465, True, False))
+        elif port == 465:
+            attempts_plan.append(("smtp.gmail.com", 587, False, True))
+
+    failures = []
+    for idx, (attempt_host, attempt_port, attempt_ssl, attempt_tls) in enumerate(attempts_plan):
+        mode = "SSL" if attempt_ssl else ("STARTTLS" if attempt_tls else "PLAIN")
+        logger.info(
+            "SMTP delivery attempt %d/%d | purpose=%s recipient=%s host=%s port=%d mode=%s user=%s",
+            idx + 1,
+            len(attempts_plan),
+            purpose_label,
+            recipient_masked,
+            attempt_host,
+            attempt_port,
+            mode,
+            mask_contact("email", user),
+        )
+        try:
+            result = _attempt_smtp_delivery(
+                attempt_host, attempt_port, attempt_ssl, attempt_tls, user, password, msg
+            )
+            logger.info(
+                "SMTP delivery succeeded | purpose=%s recipient=%s host=%s port=%d mode=%s peer_ip=%s",
+                purpose_label,
+                recipient_masked,
+                result["host"],
+                result["port"],
+                result["mode"],
+                result["peer_ip"],
+            )
+            return result
+        except _SmtpAttemptError as err:
+            orig = err.original
+            safe_detail = _sanitize_error_text(orig, password)
+            errno_val = getattr(orig, "errno", None)
+            failures.append(
+                {
+                    "port": err.port,
+                    "mode": err.mode,
+                    "stage": err.stage,
+                    "peer_ip": err.peer_ip,
+                    "exc_type": type(orig).__name__,
+                    "errno": errno_val,
+                    "detail": safe_detail,
+                }
+            )
+
+            # Never retry wrong credentials or refused recipient/sender
+            if isinstance(orig, smtplib.SMTPAuthenticationError):
+                logger.error(
+                    "SMTP authentication failed | host=%s port=%d mode=%s stage=%s smtp_code=%s detail=%s",
+                    err.host,
+                    err.port,
+                    err.mode,
+                    err.stage,
+                    getattr(orig, "smtp_code", 535),
+                    safe_detail,
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        "Gmail SMTP authentication failed. Verify SMTP_USER and ensure "
+                        "SMTP_PASSWORD is a valid 16-character Google App Password without quotes."
+                    ),
+                ) from orig
+
+            if isinstance(orig, (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused)):
+                logger.error(
+                    "SMTP address rejected | recipient=%s host=%s port=%d stage=%s detail=%s",
+                    recipient_masked,
+                    err.host,
+                    err.port,
+                    err.stage,
+                    safe_detail,
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"SMTP server rejected the sender or recipient email ({safe_detail}).",
+                ) from orig
+
+            logger.warning(
+                "SMTP attempt failed | purpose=%s recipient=%s host=%s port=%d mode=%s stage=%s peer_ip=%s errno=%s detail=%s",
+                purpose_label,
+                recipient_masked,
+                err.host,
+                err.port,
+                err.mode,
+                err.stage,
+                err.peer_ip,
+                errno_val,
+                safe_detail,
+            )
+
+    summary = "; ".join(
+        f"port {f['port']} ({f['mode']}) at stage={f['stage']} [{f['detail']}]" for f in failures
+    )
+    logger.error(
+        "SMTP delivery failed after %d attempt(s) | purpose=%s recipient=%s host=%s summary=%s",
+        len(failures),
+        purpose_label,
+        recipient_masked,
+        host,
+        summary,
+    )
+    network_hint = ""
+    if any(
+        f["stage"] == "tcp_connect" or "Timeout" in f["exc_type"] or f["errno"] in (101, 110, 111, 113)
+        for f in failures
+    ):
+        network_hint = (
+            " Outbound SMTP connection failed or timed out — some cloud hosts block ports 587/465 "
+            "or have IPv6 routing issues. Check Render logs for details or set RESEND_API_KEY (HTTPS port 443)."
+        )
+    raise HTTPException(
+        status_code=502,
+        detail=f"Failed to send verification email via SMTP ({summary}).{network_hint}",
     )
 
-    # 1. Resend HTTP API
-    resend_key = os.getenv("RESEND_API_KEY", "").strip()
-    if resend_key:
-        from_email = os.getenv("RESEND_FROM_EMAIL", "").strip() or os.getenv("SMTP_FROM_EMAIL", "").strip() or "AgroTech AI <onboarding@resend.dev>"
-        try:
-            with httpx.Client(timeout=15.0) as client:
-                res = client.post(
-                    "https://api.resend.com/emails",
-                    headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
-                    json={"from": from_email, "to": [recipient_email], "subject": subject, "text": body},
-                )
-            if 200 <= res.status_code < 300:
-                return
-            raise HTTPException(status_code=502, detail="Email OTP provider rejected the delivery request.")
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail="Could not reach email OTP provider.") from exc
 
-    # 2. SMTP (Gmail App Password default host smtp.gmail.com port 587 TLS, Brevo, SendGrid, Zoho, SES)
-    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
-    smtp_port = int(os.getenv("SMTP_PORT", "587").strip() or "587")
-    smtp_user = os.getenv("SMTP_USER", "").strip()
-    smtp_pass_raw = os.getenv("SMTP_PASSWORD", "").strip()
-    # Google displays 16-char App Passwords in 4x4 groups with spaces; normalize spaces cleanly.
-    smtp_pass = "".join(smtp_pass_raw.split()) if "gmail.com" in smtp_host.lower() else smtp_pass_raw
-    from_addr = os.getenv("SMTP_FROM_EMAIL", "").strip() or f"AgroTech AI <{smtp_user}>"
-    use_ssl = os.getenv("SMTP_USE_SSL", "false").strip().lower() == "true" or smtp_port == 465
-    use_tls = os.getenv("SMTP_USE_TLS", "true").strip().lower() != "false"
-
-    if not (smtp_host and smtp_user and smtp_pass):
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Email OTP delivery is not configured on the server. "
-                "Set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER, and SMTP_PASSWORD (Google App Password) in backend/.env."
-            ),
-        )
-
+def _build_otp_email_message(
+    from_addr: str,
+    recipient_email: str,
+    smtp_user: str,
+    code: str,
+    purpose_label: str,
+) -> EmailMessage:
+    subject = f"AgroTech AI — Your Verification OTP ({purpose_label})"
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = from_addr
@@ -198,28 +497,130 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
         f"</div></div></body></html>"
     )
     msg.add_alternative(html_body, subtype="html")
+    return msg
 
-    context = ssl.create_default_context()
-    try:
-        if use_ssl:
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15, context=context) as server:
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
-                server.ehlo()
-                if use_tls:
-                    server.starttls(context=context)
-                    server.ehlo()
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-    except smtplib.SMTPAuthenticationError as exc:
+
+def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) -> None:
+    sync_backend_env()
+    recipient_masked = mask_contact("email", recipient_email)
+
+    # 1. Resend HTTP API (optional HTTPS port-443 provider if explicitly configured)
+    resend_key = _clean_env("RESEND_API_KEY", "")
+    if resend_key:
+        from_email = (
+            _clean_env("RESEND_FROM_EMAIL", "")
+            or _clean_env("SMTP_FROM_EMAIL", "")
+            or "AgroTech AI <onboarding@resend.dev>"
+        )
+        subject = f"AgroTech AI — Your Verification OTP ({purpose_label})"
+        body = (
+            f"Namaste,\n\n"
+            f"Your AgroTech AI verification code for {purpose_label} is:\n\n"
+            f"    {code}\n\n"
+            f"This OTP is valid for {OTP_TTL_SECONDS // 60} minutes. "
+            f"Do not share this code with anyone.\n\n"
+            f"— AgroTech AI Security Team"
+        )
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                res = client.post(
+                    "https://api.resend.com/emails",
+                    headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                    json={"from": from_email, "to": [recipient_email], "subject": subject, "text": body},
+                )
+            if 200 <= res.status_code < 300:
+                logger.info("Resend email OTP delivered | purpose=%s recipient=%s status=%d", purpose_label, recipient_masked, res.status_code)
+                return
+            logger.error("Resend email API rejected delivery | purpose=%s recipient=%s status=%d", purpose_label, recipient_masked, res.status_code)
+            raise HTTPException(
+                status_code=502,
+                detail=f"Email OTP provider (Resend) rejected delivery with status {res.status_code}.",
+            )
+        except httpx.HTTPError as exc:
+            logger.error("Resend email HTTP error | purpose=%s recipient=%s exc=%s", purpose_label, recipient_masked, type(exc).__name__)
+            raise HTTPException(status_code=502, detail=f"Could not reach Resend email API ({type(exc).__name__}).") from exc
+
+    # 2. SMTP (Gmail App Password default host smtp.gmail.com port 587 STARTTLS, with 465 SSL fallback)
+    cfg = _read_smtp_config()
+    if not (cfg["host"] and cfg["user"] and cfg["password"]):
+        logger.error(
+            "Email OTP delivery requested but SMTP config incomplete | host_set=%s user_set=%s pass_set=%s",
+            bool(cfg["host"]),
+            bool(cfg["user"]),
+            bool(cfg["password"]),
+        )
         raise HTTPException(
-            status_code=502,
-            detail="Gmail SMTP authentication failed. Check SMTP_USER and ensure SMTP_PASSWORD is a valid 16-character Google App Password.",
-        ) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="Failed to send verification email via SMTP. Check SMTP host, port, and TLS settings.") from exc
+            status_code=503,
+            detail=(
+                "Email OTP delivery is not configured on the server. "
+                "Set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER, and SMTP_PASSWORD (Google App Password) in backend/.env."
+            ),
+        )
+
+    msg = _build_otp_email_message(cfg["from_addr"], recipient_email, cfg["user"], code, purpose_label)
+    _send_via_smtp_with_diagnostics(cfg, msg, recipient_masked, purpose_label)
+
+
+def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
+    """
+    Safe diagnostic test endpoint helper: sends a non-OTP connectivity test message
+    strictly to the server's configured official SMTP_USER account, with a 60s cooldown.
+    """
+    cfg = _read_smtp_config()
+    if not (cfg["host"] and cfg["user"] and cfg["password"]):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "SMTP is not fully configured. Verify SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD "
+                "are set on the server."
+            ),
+        )
+
+    challenges_path = data_dir / "otp_challenges.json"
+    store = _load_json_store(challenges_path)
+    now = int(time.time())
+    diag_key = "diagnostic:email:self"
+    existing = store.get(diag_key) or {}
+    last_sent = int(existing.get("last_sent_at", 0))
+    if now - last_sent < OTP_COOLDOWN_SECONDS:
+        wait_s = OTP_COOLDOWN_SECONDS - (now - last_sent)
+        raise HTTPException(
+            status_code=429,
+            detail=f"SMTP diagnostic test is rate-limited. Wait {wait_s} seconds before testing again.",
+        )
+
+    target_email = cfg["user"]
+    masked = mask_contact("email", target_email)
+    msg = EmailMessage()
+    msg["Subject"] = "AgroTech AI — Official Gmail SMTP Diagnostic Test"
+    msg["From"] = cfg["from_addr"]
+    msg["To"] = target_email
+    msg.set_content(
+        f"AgroTech AI SMTP Diagnostic Test succeeded at unix timestamp {now}.\n"
+        f"Configured host: {cfg['host']} (port {cfg['port']}, STARTTLS={cfg['use_tls']}, SSL={cfg['use_ssl']}).\n"
+        f"No OTP or sensitive credential data is included in this diagnostic message."
+    )
+
+    delivery = _send_via_smtp_with_diagnostics(cfg, msg, masked, "SMTP Diagnostic Test")
+    store[diag_key] = {
+        "purpose": "diagnostic",
+        "channel": "email",
+        "created_at": now,
+        "last_sent_at": now,
+    }
+    _atomic_write_json(challenges_path, store)
+
+    return {
+        "status": "ok",
+        "provider": "smtp",
+        "target": masked,
+        "host": delivery["host"],
+        "configured_port": cfg["port"],
+        "port_used": delivery["port"],
+        "mode_used": delivery["mode"],
+        "peer_ip": delivery["peer_ip"],
+        "message": f"Diagnostic test email delivered via {delivery['mode']} (port {delivery['port']}) to {masked}.",
+    }
 
 
 def normalize_indian_mobile(raw_mobile: str) -> str:
@@ -392,6 +793,11 @@ def create_and_send_otp(
 def build_generic_reset_otp_response(channel: Literal["email", "mobile"], target: str) -> Dict[str, Any]:
     """Return identical non-enumerating response when forgot-password is requested for an unknown account."""
     masked = mask_contact(channel, target)
+    logger.info(
+        "Forgot-password OTP skipped external send (no registered farmer matched in data store) | channel=%s target=%s",
+        channel,
+        masked,
+    )
     return {
         "status": "otp_sent",
         "channel": channel,

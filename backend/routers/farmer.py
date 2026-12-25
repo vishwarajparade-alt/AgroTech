@@ -21,6 +21,7 @@ from services.otp_service import (
     issue_reset_token,
     peek_pending_registration,
     pop_pending_registration,
+    run_smtp_delivery_test,
     save_pending_registration,
     verify_and_consume_reset_token,
     verify_otp_challenge,
@@ -384,6 +385,15 @@ def _find_farmer_by_identifier(farmers: Dict[str, Any], identifier: str) -> Tupl
 def otp_provider_status():
     """Report which real OTP delivery channels (email/SMS) are configured on the backend."""
     return {"channels": get_provider_capabilities()}
+
+
+@router.post("/auth/otp/test-email")
+def test_official_smtp_delivery():
+    """
+    Safe diagnostic endpoint restricted strictly to the configured official SMTP_USER account.
+    Sends a rate-limited connectivity test email without exposing credentials or OTPs.
+    """
+    return run_smtp_delivery_test(DATA_DIR)
 
 
 @router.post("/auth/register/request-otp")
