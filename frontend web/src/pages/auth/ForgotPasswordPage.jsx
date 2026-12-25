@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form'
 import { Link, useNavigate } from 'react-router-dom'
 import { Mail, Phone, ShieldCheck, Lock, Eye, EyeOff, ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react'
 import AuthLayout from '../../components/auth/AuthLayout.jsx'
+import OtpDigitInput from '../../components/auth/OtpDigitInput.jsx'
 import { useToast } from '../../components/shared/Toast.jsx'
 import {
   getOtpProviderStatus,
@@ -35,6 +36,7 @@ export default function ForgotPasswordPage() {
   const [formError, setFormError] = useState('')
   const [formSuccess, setFormSuccess] = useState('')
   const [providerCaps, setProviderCaps] = useState(null)
+  const [otpInputVal, setOtpInputVal] = useState('')
 
   const { showToast } = useToast()
   const navigate = useNavigate()
@@ -67,6 +69,8 @@ export default function ForgotPasswordPage() {
       setResolvedChannel(res.resolved_channel || res.channel || 'email')
       setMaskedTarget(res.masked_target || data.identifier.trim())
       setCooldown(res.cooldown_seconds || 60)
+      setOtpInputVal('')
+      step2Form.setValue('otp', '')
       setStep('otp')
       const okMsg = res.message || 'Verification OTP sent.'
       setFormSuccess(okMsg)
@@ -276,32 +280,31 @@ export default function ForgotPasswordPage() {
       {step === 'otp' && (
         <form onSubmit={step2Form.handleSubmit(onVerifyOtp)} className="space-y-4" noValidate>
           <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] px-3.5 py-2.5 text-xs text-ink-soft">
-            OTP sent via <strong className="text-ink uppercase">{resolvedChannel}</strong> to{' '}
-            <strong className="text-ink">{maskedTarget}</strong>. Valid for 10 minutes.
+            If registered, a 6-digit OTP was sent via <strong className="text-ink uppercase">{resolvedChannel}</strong> to{' '}
+            <strong className="text-ink">{maskedTarget}</strong>. Valid for <strong>5 minutes</strong>.
           </div>
 
           <div>
-            <label htmlFor="otp" className="mb-1.5 block text-xs font-semibold text-ink-soft">
-              6-Digit Verification OTP *
+            <label htmlFor="fp-otp-0" className="mb-2 block text-xs font-semibold text-ink-soft">
+              Enter 6-Digit Verification OTP *
             </label>
-            <div className={inputWrap}>
-              <ShieldCheck className="h-4 w-4 shrink-0 text-agri" />
-              <input
-                id="otp"
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                autoComplete="one-time-code"
-                placeholder="Enter 6-digit OTP"
-                className="w-full bg-transparent text-base font-bold tracking-[0.35em] text-ink placeholder:tracking-normal placeholder:font-normal placeholder:text-sm placeholder:text-ink-soft/50 focus:outline-none"
-                {...step2Form.register('otp', {
-                  required: 'Verification OTP is required',
-                  pattern: { value: /^\d{6}$/, message: 'Enter the exact 6-digit numeric OTP' },
-                })}
-              />
-            </div>
+            <input
+              type="hidden"
+              {...step2Form.register('otp', {
+                required: 'Verification OTP is required',
+                pattern: { value: /^\d{6}$/, message: 'Enter the exact 6-digit numeric OTP' },
+              })}
+            />
+            <OtpDigitInput
+              idPrefix="fp-otp"
+              value={otpInputVal}
+              onChange={(val) => {
+                setOtpInputVal(val)
+                step2Form.setValue('otp', val, { shouldValidate: true })
+              }}
+            />
             {step2Form.formState.errors.otp && (
-              <p className="mt-1 text-xs text-danger">{step2Form.formState.errors.otp.message}</p>
+              <p className="mt-1.5 text-xs text-danger">{step2Form.formState.errors.otp.message}</p>
             )}
           </div>
 

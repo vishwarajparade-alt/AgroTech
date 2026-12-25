@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, ShieldCheck, Mail, Phone, RefreshCw, Eye, EyeOff } from 'lucide-react'
+import { ArrowRight, Mail, Phone, RefreshCw, Eye, EyeOff } from 'lucide-react'
 import AuthLayout from '../../components/auth/AuthLayout.jsx'
+import OtpDigitInput from '../../components/auth/OtpDigitInput.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { useToast } from '../../components/shared/Toast.jsx'
 import { INDIAN_STATES_AND_UTS } from '../../data/indianStates.js'
@@ -141,25 +142,16 @@ export default function RegisterPage() {
         <form onSubmit={handleVerifyOtp} className="space-y-4" noValidate>
           <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] px-3.5 py-3 text-xs text-ink-soft">
             Verification OTP sent via <strong className="uppercase text-ink">{pendingPayload?.verificationChannel}</strong> to{' '}
-            <strong className="text-ink">{maskedTarget}</strong>. Expires in 10 minutes.
+            <strong className="text-ink">{maskedTarget}</strong>. Valid for <strong>5 minutes</strong>.
           </div>
 
           <div>
-            <label htmlFor="reg-otp" className={label}>6-Digit Verification OTP *</label>
-            <div className="flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-3 shadow-sm focus-within:border-emerald">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-agri" />
-              <input
-                id="reg-otp"
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                autoComplete="one-time-code"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="Enter 6-digit OTP"
-                className="w-full bg-transparent text-base font-bold tracking-[0.35em] text-ink placeholder:tracking-normal placeholder:font-normal placeholder:text-sm placeholder:text-ink-soft/50 focus:outline-none"
-              />
-            </div>
+            <label htmlFor="reg-otp-0" className={label}>Enter 6-Digit Verification OTP *</label>
+            <OtpDigitInput
+              idPrefix="reg-otp"
+              value={otpCode}
+              onChange={(val) => setOtpCode(val)}
+            />
           </div>
 
           <button

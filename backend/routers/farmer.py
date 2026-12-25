@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Header
 from pydantic import BaseModel, Field
 
 from services.otp_service import (
+    build_generic_reset_otp_response,
     create_and_send_otp,
     get_provider_capabilities,
     issue_reset_token,
@@ -512,30 +513,42 @@ def register_farmer(req: FarmerRegisterRequest):
 @router.post("/auth/forgot-password/request-otp")
 def forgot_password_request_otp(req: ForgotPasswordRequestOtp):
     farmers = load_farmers()
-    email_key, farmer_data = _find_farmer_by_identifier(farmers, req.identifier)
-    if not farmer_data or not email_key:
-        raise HTTPException(status_code=404, detail="No registered account was found for that email address or mobile number.")
-
-    mobile_num = _normalize_mobile(farmer_data.get("mobile", ""))
+    raw_ident = (req.identifier or "").strip()
     caps = get_provider_capabilities()
+    input_mobile = _normalize_mobile(raw_ident)
+    input_is_mobile = re.fullmatch(r"[6-9]\d{9}", input_mobile) is not None
 
     if req.channel == "auto":
-        # Pick the channel matching the user's input when available
-        input_is_mobile = re.fullmatch(r"[6-9]\d{9}", _normalize_mobile(req.identifier)) is not None
-        if input_is_mobile and caps["sms"]:
-            channel = "mobile"
-        elif caps["email"]:
-            channel = "email"
-        elif caps["sms"] and mobile_num:
-            channel = "mobile"
-        else:
-            channel = "mobile" if input_is_mobile else "email"
+        channel: Literal["email", "mobile"] = (
+            "mobile" if (input_is_mobile and caps["sms"]) else
+            "email" if (not input_is_mobile or caps["email"]) else
+            "mobile"
+        )
     else:
         channel = req.channel
 
+    # Surface server misconfiguration clearly when chosen provider is not configured
+    if channel == "email" and not caps["email"]:
+        raise HTTPException(
+            status_code=503,
+            detail="Email OTP delivery is not configured on the server. Set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER, and SMTP_PASSWORD in backend/.env.",
+        )
+    if channel == "mobile" and not caps["sms"]:
+        raise HTTPException(
+            status_code=503,
+            detail="SMS OTP delivery is not configured on the server. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER (or SMS_WEBHOOK_URL) in backend/.env.",
+        )
+
+    email_key, farmer_data = _find_farmer_by_identifier(farmers, raw_ident)
+    if not farmer_data or not email_key:
+        # Security: do not reveal whether the email or mobile exists in our database
+        fallback_target = input_mobile if (channel == "mobile" and input_is_mobile) else raw_ident.lower()
+        return build_generic_reset_otp_response(channel, fallback_target)
+
+    mobile_num = _normalize_mobile(farmer_data.get("mobile", ""))
     target = email_key if channel == "email" else mobile_num
     if not target:
-        raise HTTPException(status_code=400, detail=f"No valid {channel} contact is saved for this account.")
+        return build_generic_reset_otp_response(channel, raw_ident.lower())
 
     res = create_and_send_otp(DATA_DIR, AUTH_SECRET, "reset", channel, target)
     return {
@@ -549,12 +562,13 @@ def forgot_password_verify_otp(req: ForgotPasswordVerifyOtp):
     farmers = load_farmers()
     email_key, farmer_data = _find_farmer_by_identifier(farmers, req.identifier)
     if not farmer_data or not email_key:
-        raise HTTPException(status_code=404, detail="Account not found.")
+        # Security: identical error message without confirming account existence
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
 
     mobile_num = _normalize_mobile(farmer_data.get("mobile", ""))
     target = email_key if req.channel == "email" else mobile_num
     if not target:
-        raise HTTPException(status_code=400, detail="Verification target missing for this account.")
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
 
     record = verify_otp_challenge(DATA_DIR, AUTH_SECRET, "reset", req.channel, target, req.otp, consume_immediately=False)
     reset_token = issue_reset_token(AUTH_SECRET, email_key, record["challenge_id"])

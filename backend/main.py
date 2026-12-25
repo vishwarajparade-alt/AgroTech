@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from config import HOST, PORT, HF_TOKEN, GEMINI_API_KEY
+from config import HOST, PORT, HF_TOKEN, GEMINI_API_KEY, CORS_ORIGINS
 from routers.disease import router as disease_router
 from routers.crop import router as crop_router
 from routers.market import router as market_router
@@ -23,10 +23,18 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Enable CORS for Vite frontend
+# Enable CORS for Vite local dev, Vercel production/previews, and configured CORS_ORIGINS
+_DEFAULT_ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+    *CORS_ORIGINS,
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_DEFAULT_ALLOWED_ORIGINS,
+    allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

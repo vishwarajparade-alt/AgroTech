@@ -39,7 +39,7 @@ try:
 except Exception:
     pass
 
-OTP_TTL_SECONDS = int(os.getenv("OTP_TTL_SECONDS", "600"))          # 10 minutes
+OTP_TTL_SECONDS = int(os.getenv("OTP_TTL_SECONDS", "300"))          # 5 minutes
 OTP_COOLDOWN_SECONDS = int(os.getenv("OTP_COOLDOWN_SECONDS", "60")) # 60s resend cooldown
 OTP_MAX_PER_HOUR = int(os.getenv("OTP_MAX_PER_HOUR", "5"))          # max 5 sends / hour
 OTP_MAX_ATTEMPTS = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))          # max 5 wrong tries
@@ -91,7 +91,8 @@ def mask_contact(channel: Literal["email", "mobile"], target: str) -> str:
 
 
 def get_provider_capabilities() -> Dict[str, bool]:
-    smtp_ready = bool(os.getenv("SMTP_HOST", "").strip() and os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASSWORD", "").strip())
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
+    smtp_ready = bool(smtp_host and os.getenv("SMTP_USER", "").strip() and os.getenv("SMTP_PASSWORD", "").strip())
     resend_ready = bool(os.getenv("RESEND_API_KEY", "").strip())
     twilio_ready = bool(
         os.getenv("TWILIO_ACCOUNT_SID", "").strip()
@@ -133,12 +134,14 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail="Could not reach email OTP provider.") from exc
 
-    # 2. SMTP (Gmail App Password, Brevo, SendGrid, Zoho, SES, etc.)
-    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    # 2. SMTP (Gmail App Password default host smtp.gmail.com port 587 TLS, Brevo, SendGrid, Zoho, SES)
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com"
     smtp_port = int(os.getenv("SMTP_PORT", "587").strip() or "587")
     smtp_user = os.getenv("SMTP_USER", "").strip()
-    smtp_pass = os.getenv("SMTP_PASSWORD", "").strip()
-    from_addr = os.getenv("SMTP_FROM_EMAIL", "").strip() or smtp_user
+    smtp_pass_raw = os.getenv("SMTP_PASSWORD", "").strip()
+    # Google displays 16-char App Passwords in 4x4 groups with spaces; normalize spaces cleanly.
+    smtp_pass = "".join(smtp_pass_raw.split()) if "gmail.com" in smtp_host.lower() else smtp_pass_raw
+    from_addr = os.getenv("SMTP_FROM_EMAIL", "").strip() or f"AgroTech AI <{smtp_user}>"
     use_ssl = os.getenv("SMTP_USE_SSL", "false").strip().lower() == "true" or smtp_port == 465
     use_tls = os.getenv("SMTP_USE_TLS", "true").strip().lower() != "false"
 
@@ -147,7 +150,7 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
             status_code=503,
             detail=(
                 "Email OTP delivery is not configured on the server. "
-                "Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD (or RESEND_API_KEY) in backend/.env."
+                "Set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER, and SMTP_PASSWORD (Google App Password) in backend/.env."
             ),
         )
 
@@ -155,7 +158,46 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
     msg["Subject"] = subject
     msg["From"] = from_addr
     msg["To"] = recipient_email
-    msg.set_content(body)
+    plain_instructions = (
+        "Enter this 6-digit OTP on the AgroTech AI verification screen to finish creating your farmer profile."
+        if "Registration" in purpose_label
+        else "Enter this 6-digit OTP on the AgroTech AI Reset Password screen to verify your identity and set a new password."
+    )
+    msg.set_content(
+        f"Namaste from AgroTech AI,\n\n"
+        f"{plain_instructions}\n\n"
+        f"Your 6-digit verification OTP ({purpose_label}):\n\n"
+        f"    {code}\n\n"
+        f"Expires in: {OTP_TTL_SECONDS // 60} minutes (single-use only).\n\n"
+        f"SECURITY WARNING: Never share this OTP with anyone. AgroTech AI will never ask for your OTP or password.\n\n"
+        f"— AgroTech AI Security Team ({smtp_user})"
+    )
+    html_body = (
+        f"<!DOCTYPE html><html><body style=\"margin:0;padding:24px 12px;background:#FFF9EF;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;\">"
+        f"<div style=\"max-width:520px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E0F2;border-radius:18px;overflow:hidden;box-shadow:0 12px 32px rgba(27,24,64,0.08);\">"
+        f"<div style=\"background:linear-gradient(135deg,#1B1840 0%,#2E2A6B 100%);padding:22px 26px;color:#FFFFFF;\">"
+        f"<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>"
+        f"<td style=\"width:38px;height:38px;background:linear-gradient(135deg,#F4A81D,#E4572E);border-radius:10px;text-align:center;vertical-align:middle;font-size:20px;\">🌱</td>"
+        f"<td style=\"padding-left:12px;\">"
+        f"<div style=\"font-size:18px;font-weight:800;letter-spacing:-0.2px;color:#FFFFFF;\">AgroTech <span style=\"color:#FFC34F;\">AI</span></div>"
+        f"<div style=\"font-size:11px;color:#D8D4FF;margin-top:2px;\">Smart Agricultural Intelligence Platform</div>"
+        f"</td></tr></table></div>"
+        f"<div style=\"padding:26px;background:#FFF9EF;color:#1B1840;\">"
+        f"<p style=\"margin:0 0 8px;font-size:16px;font-weight:700;color:#1B1840;\">{purpose_label} Verification</p>"
+        f"<p style=\"margin:0 0 20px;font-size:14px;line-height:1.55;color:#4C496E;\">{plain_instructions}</p>"
+        f"<div style=\"background:#FFFFFF;border:2px solid #F4A81D;border-radius:14px;padding:18px 16px;text-align:center;\">"
+        f"<div style=\"font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.5px;color:#6B6990;margin-bottom:8px;\">Your 6-Digit Verification OTP</div>"
+        f"<div style=\"font-size:32px;font-weight:800;letter-spacing:10px;color:#1B1840;font-family:'Courier New',monospace;\">{code}</div>"
+        f"<div style=\"margin-top:10px;display:inline-block;background:#FFF4DE;border:1px solid #F4A81D;color:#9A5B00;font-size:12px;font-weight:700;padding:4px 12px;border-radius:999px;\">"
+        f"Expires in {OTP_TTL_SECONDS // 60} minutes · Single-use only</div></div>"
+        f"<div style=\"margin-top:20px;background:#FCE8E7;border-left:4px solid #D64545;border-radius:8px;padding:12px 14px;font-size:12px;line-height:1.5;color:#7A1F1F;\">"
+        f"<strong>Security Warning:</strong> Never share this OTP with anyone. AgroTech AI representatives will never call, text, or email asking for your verification code."
+        f"</div></div>"
+        f"<div style=\"padding:14px 26px;background:#FFFFFF;border-top:1px solid #E2E0F2;font-size:11px;color:#6B6990;text-align:center;\">"
+        f"Sent by AgroTech AI · Official Notification ({smtp_user}). If you did not request this code, you can safely ignore this email."
+        f"</div></div></body></html>"
+    )
+    msg.add_alternative(html_body, subtype="html")
 
     context = ssl.create_default_context()
     try:
@@ -165,12 +207,19 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
                 server.send_message(msg)
         else:
             with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+                server.ehlo()
                 if use_tls:
                     server.starttls(context=context)
+                    server.ehlo()
                 server.login(smtp_user, smtp_pass)
                 server.send_message(msg)
+    except smtplib.SMTPAuthenticationError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Gmail SMTP authentication failed. Check SMTP_USER and ensure SMTP_PASSWORD is a valid 16-character Google App Password.",
+        ) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail="Failed to send verification email via SMTP. Check SMTP settings.") from exc
+        raise HTTPException(status_code=502, detail="Failed to send verification email via SMTP. Check SMTP host, port, and TLS settings.") from exc
 
 
 def normalize_indian_mobile(raw_mobile: str) -> str:
@@ -324,13 +373,32 @@ def create_and_send_otp(
     }
     _atomic_write_json(challenges_path, cleaned)
 
+    masked = mask_contact(channel, target)
     return {
         "status": "otp_sent",
         "channel": channel,
-        "masked_target": mask_contact(channel, target),
+        "masked_target": masked,
         "expires_in_seconds": OTP_TTL_SECONDS,
         "cooldown_seconds": OTP_COOLDOWN_SECONDS,
-        "message": f"A 6-digit verification OTP has been sent to {mask_contact(channel, target)}.",
+        "message": (
+            f"If an account exists for {masked}, a 6-digit verification OTP has been sent."
+            if purpose == "reset"
+            else f"A 6-digit verification OTP has been sent to {masked}."
+        ),
+    }
+
+
+def build_generic_reset_otp_response(channel: Literal["email", "mobile"], target: str) -> Dict[str, Any]:
+    """Return identical non-enumerating response when forgot-password is requested for an unknown account."""
+    masked = mask_contact(channel, target)
+    return {
+        "status": "otp_sent",
+        "channel": channel,
+        "resolved_channel": channel,
+        "masked_target": masked,
+        "expires_in_seconds": OTP_TTL_SECONDS,
+        "cooldown_seconds": OTP_COOLDOWN_SECONDS,
+        "message": f"If an account exists for {masked}, a 6-digit verification OTP has been sent.",
     }
 
 
