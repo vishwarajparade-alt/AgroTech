@@ -35,18 +35,23 @@ export default function LoginPage() {
     <AuthLayout title="Welcome back" subtitle="Log in to continue to your AI farming workspace.">
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
         <div>
-          <label htmlFor="email" className="mb-1.5 block text-xs font-semibold text-ink-soft">Email Address</label>
+          <label htmlFor="email" className="mb-1.5 block text-xs font-semibold text-ink-soft">Email Address or Mobile Number</label>
           <div className="flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-3 shadow-sm focus-within:border-emerald">
             <Mail className="h-4 w-4 text-ink-soft" />
             <input
               id="email"
-              type="email"
-              autoComplete="email"
-              placeholder="farmer@example.com"
+              type="text"
+              autoComplete="username"
+              placeholder="farmer@example.com or 9876543210"
               className="w-full bg-transparent text-sm text-ink placeholder:text-ink-soft/50 focus:outline-none"
               {...register('email', {
-                required: 'Email address is required',
-                pattern: { value: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, message: 'Enter a valid email address' },
+                required: 'Email address or mobile number is required',
+                validate: (val) => {
+                  const s = (val || '').trim()
+                  const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)
+                  const isMobile = /^[6-9]\d{9}$/.test(s.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, ''))
+                  return (isEmail || isMobile) || 'Enter a valid email address or 10-digit mobile number'
+                },
               })}
             />
           </div>

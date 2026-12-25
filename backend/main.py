@@ -15,6 +15,7 @@ from routers.translation import router as translation_router
 from routers.farmer import router as farmer_router
 from routers.buyers import router as buyers_router
 from routers.voice import router as voice_router
+from services.otp_service import get_provider_capabilities
 
 app = FastAPI(
     title="AgroTech AI Backend API",
@@ -54,12 +55,14 @@ app.include_router(buyers_router)
 app.include_router(voice_router)
 
 @app.get("/")
+@app.get("/api/health")
 def root():
     return {
         "status": "online",
         "service": "AgroTech AI API",
         "hf_configured": bool(HF_TOKEN),
         "gemini_configured": bool(GEMINI_API_KEY),
+        "otp_channels": get_provider_capabilities(),
         "endpoints": [
             "/api/disease/analyze",
             "/api/crop/recommend",

@@ -13,7 +13,10 @@ backend/.env.*
 !backend/.env.example
 # Runtime farmer profiles contain private account data.
 backend/data/farmers.json
+backend/data/otp_challenges.json
+backend/data/pending_registrations.json
 **/.auth_secret
+**/__pycache__/
 frontend web/.env
 frontend web/.env.*
 !frontend web/.env.example

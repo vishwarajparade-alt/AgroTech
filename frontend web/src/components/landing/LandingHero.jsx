@@ -192,10 +192,10 @@ export default function LandingHero() {
               className="mt-9 flex flex-col gap-4 sm:flex-row sm:items-center"
             >
               <Link
-                to="/register"
+                to="/login"
                 className="btn-primary group inline-flex items-center justify-center gap-2 rounded-xl px-7 py-3.5 text-sm font-semibold shadow-card transition-all duration-200 hover:scale-[1.02] active:scale-[0.98]"
               >
-                Start Farming Smarter
+                Register / Login
                 <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" />
               </Link>
               <a

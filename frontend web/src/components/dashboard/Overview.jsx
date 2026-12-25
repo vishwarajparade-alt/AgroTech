@@ -49,7 +49,7 @@ export default function Overview() {
     ? 'तुमच्या शेताची आजची ताजी स्थिती — अॅग्रोटेक एआय द्वारे विश्लेषित.'
     : lang === 'hi'
     ? 'आपके खेत की आज की वास्तविक स्थिति — एग्रोटेक एआई द्वारा विश्लेषित।'
-    : "Here's where your farm stands today, powered by the AgroTech AI Decision Engine."
+    : "Here's where your farm stands today, powered by AgroTech AI."
 
   return (
     <div>

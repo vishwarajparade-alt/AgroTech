@@ -1,11 +1,14 @@
 import { useState } from 'react'
-import { Bell, Ruler, Wifi, ShieldCheck, LogOut, Moon, Sun } from 'lucide-react'
+import { useForm } from 'react-hook-form'
+import { Bell, Ruler, Wifi, ShieldCheck, LogOut, Moon, Sun, KeyRound } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import SectionHeader from '../../components/shared/SectionHeader.jsx'
 import GlassCard from '../../components/shared/GlassCard.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { useToast } from '../../components/shared/Toast.jsx'
 import { useTheme } from '../../context/ThemeContext.jsx'
+import { changeFarmerPassword } from '../../services/farmerService.js'
+import { PASSWORD_FORM_RULES, PASSWORD_HELPER_TEXT } from '../../utils/passwordValidation.js'
 
 function Toggle({ checked, onChange, label }) {
   return (
@@ -28,6 +31,22 @@ export default function SettingsPage() {
   const { theme, toggleTheme } = useTheme()
   const { showToast } = useToast()
   const navigate = useNavigate()
+  const pwForm = useForm()
+
+  const onChangePassword = async (data) => {
+    if (data.new_password !== data.confirm_password) {
+      pwForm.setError('confirm_password', { type: 'validate', message: 'Passwords do not match' })
+      return
+    }
+    try {
+      const res = await changeFarmerPassword(data)
+      showToast(res.message || 'Password updated cleanly.', 'success')
+      pwForm.reset()
+    } catch (err) {
+      const msg = err?.response?.data?.detail || err?.message || 'Could not update password.'
+      showToast(Array.isArray(msg) ? msg.map((m) => m.msg).join('. ') : msg, 'error')
+    }
+  }
 
   return (
     <div>
@@ -105,6 +124,59 @@ export default function SettingsPage() {
               </div>
             ))}
           </div>
+        </GlassCard>
+
+        <GlassCard className="p-6">
+          <div className="mb-4 flex items-center gap-2">
+            <KeyRound className="h-4.5 w-4.5 text-agri" />
+            <p className="font-display text-sm font-bold text-ink">Change Password</p>
+          </div>
+          <form onSubmit={pwForm.handleSubmit(onChangePassword)} className="space-y-3" noValidate>
+            <div>
+              <input
+                type="password"
+                placeholder="Current password"
+                className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2.5 text-sm text-ink focus:border-emerald focus:outline-none"
+                {...pwForm.register('current_password', { required: 'Current password is required' })}
+              />
+              {pwForm.formState.errors.current_password && (
+                <p className="mt-1 text-xs text-danger">{pwForm.formState.errors.current_password.message}</p>
+              )}
+            </div>
+            <div>
+              <input
+                type="password"
+                placeholder="New password (min 5 chars, letters & digits)"
+                className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2.5 text-sm text-ink focus:border-emerald focus:outline-none"
+                {...pwForm.register('new_password', PASSWORD_FORM_RULES)}
+              />
+              {pwForm.formState.errors.new_password && (
+                <p className="mt-1 text-xs text-danger">{pwForm.formState.errors.new_password.message}</p>
+              )}
+              <p className="mt-1 text-[11px] text-ink-soft">{PASSWORD_HELPER_TEXT}</p>
+            </div>
+            <div>
+              <input
+                type="password"
+                placeholder="Confirm new password"
+                className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2.5 text-sm text-ink focus:border-emerald focus:outline-none"
+                {...pwForm.register('confirm_password', {
+                  required: 'Please confirm your new password',
+                  validate: (v) => v === pwForm.getValues('new_password') || 'Passwords do not match',
+                })}
+              />
+              {pwForm.formState.errors.confirm_password && (
+                <p className="mt-1 text-xs text-danger">{pwForm.formState.errors.confirm_password.message}</p>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={pwForm.formState.isSubmitting}
+              className="rounded-xl bg-gradient-to-r from-emerald to-forest px-4 py-2.5 text-xs font-semibold text-white shadow-glow btn-primary"
+            >
+              {pwForm.formState.isSubmitting ? 'Updating…' : 'Update Password'}
+            </button>
+          </form>
         </GlassCard>
 
         <GlassCard className="p-6">

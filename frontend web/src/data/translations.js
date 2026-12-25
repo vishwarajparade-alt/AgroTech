@@ -64,7 +64,7 @@ export const TRANSLATIONS = {
     projectedProfit: { en: 'Projected Profit', mr: 'अंदाजे नफा', hi: 'अनुमानित मुनाफा' },
     rainProbability: { en: 'Rain Probability', mr: 'पावसाची शक्यता', hi: 'बारिश की संभावना' },
     allAiModules: { en: 'All AI Modules', mr: 'सर्व एआय मॉड्यूल्स', hi: 'सभी एआई मॉड्यूल' },
-    decisionEngineCardTitle: { en: 'AgroTech AI Decision Engine', mr: 'अॅग्रोटेक एआय निर्णय इंजिन', hi: 'एग्रोटेक एआई निर्णय इंजन' },
+    decisionEngineCardTitle: { en: 'Unified Farm Intelligence', mr: 'एकात्मिक शेती बुद्धिमत्ता', hi: 'एकीकृत कृषि बुद्धिमत्ता' },
     decisionEngineCardDesc: { en: '7 AI signals fused into one recommendation — see exactly how.', mr: '7 एआय सिग्नल्स एकत्रित करून दिलेला अचूक सल्ला — कसा मिळतो ते पहा.', hi: '7 एआई संकेतों को मिलाकर बनाई गई एक सटीक सलाह — देखें कैसे।' },
     viewEngine: { en: 'View Engine', mr: 'इंजिन पहा', hi: 'इंजन देखें' },
   },

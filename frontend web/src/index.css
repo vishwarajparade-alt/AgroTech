@@ -333,8 +333,8 @@ html[data-theme="dark"] {
     z-index: 1;
     pointer-events: none;
     background:
-      linear-gradient(90deg, var(--app-bg) 0%, color-mix(in srgb, var(--app-bg) 96%, transparent) 30%, color-mix(in srgb, var(--app-bg) 56%, transparent) 44%, transparent 56%),
-      linear-gradient(0deg, var(--app-bg) 0%, var(--app-bg) 42%, color-mix(in srgb, var(--app-bg) 48%, transparent) 52%, transparent 64%);
+      linear-gradient(90deg, var(--app-bg) 0%, color-mix(in srgb, var(--app-bg) 94%, transparent) 28%, color-mix(in srgb, var(--app-bg) 52%, transparent) 44%, transparent 58%),
+      linear-gradient(0deg, var(--app-bg) 0%, var(--app-bg) 42%, color-mix(in srgb, var(--app-bg) 44%, transparent) 52%, transparent 64%);
   }
   .landing-greenhouse-panel {
     position: relative;
@@ -381,33 +381,64 @@ html[data-theme="dark"] {
   @media (max-width: 1023px) {
     .landing-agri-hero { min-height: 0; }
     .landing-farmer-hero-bg {
-      top: 72px;
+      top: 64px;
       right: 0;
+      left: 0;
       width: 100%;
-      max-height: 460px;
-      opacity: 0.42;
+      height: 520px;
+      max-height: 62vh;
+      aspect-ratio: auto;
+      opacity: 0.72;
     }
     .landing-farmer-hero-img {
       object-fit: cover;
-      object-position: center top;
+      object-position: 56% 18%;
     }
     .landing-farmer-hero-overlay {
-      background: linear-gradient(
-        180deg,
-        color-mix(in srgb, var(--app-bg) 82%, transparent) 0%,
-        color-mix(in srgb, var(--app-bg) 68%, transparent) 46%,
-        var(--app-bg) 100%
-      );
+      background:
+        linear-gradient(90deg, color-mix(in srgb, var(--app-bg) 78%, transparent) 0%, color-mix(in srgb, var(--app-bg) 46%, transparent) 55%, color-mix(in srgb, var(--app-bg) 18%, transparent) 100%),
+        linear-gradient(180deg, color-mix(in srgb, var(--app-bg) 72%, transparent) 0%, color-mix(in srgb, var(--app-bg) 45%, transparent) 42%, var(--app-bg) 94%);
     }
     .landing-greenhouse-panel { min-height: 220px; border-radius: 22px; }
   }
   @media (max-width: 640px) {
     .landing-farmer-hero-bg {
-      top: 68px;
-      max-height: 400px;
-      opacity: 0.34;
+      top: 60px;
+      height: 410px;
+      max-height: 54vh;
+      opacity: 0.68;
+    }
+    .landing-farmer-hero-img {
+      object-fit: cover;
+      object-position: 54% 16%;
+    }
+    .landing-farmer-hero-overlay {
+      background:
+        linear-gradient(180deg, color-mix(in srgb, var(--app-bg) 78%, transparent) 0%, color-mix(in srgb, var(--app-bg) 48%, transparent) 38%, color-mix(in srgb, var(--app-bg) 82%, transparent) 78%, var(--app-bg) 100%);
     }
     .landing-greenhouse-panel { min-height: 190px; border-radius: 18px; }
+  }
+  /* Dedicated brown hover/active state scoped ONLY to the hamburger menu buttons */
+  .hamburger-menu-btn {
+    color: var(--app-text);
+    border: 1px solid var(--app-border);
+    background: var(--app-surface);
+    transition: background-color 200ms ease, color 200ms ease, border-color 200ms ease, box-shadow 200ms ease, transform 150ms ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .hamburger-menu-btn:hover {
+    background-color: #6A4126;
+    color: #FFFFFF;
+    border-color: #52311C;
+    box-shadow: 0 6px 16px rgb(58 33 20 / 0.24);
+  }
+  .hamburger-menu-btn:active,
+  .hamburger-menu-btn.is-active,
+  .hamburger-menu-btn[aria-expanded="true"] {
+    background-color: #4E2E1B;
+    color: #FFFFFF;
+    border-color: #3A2114;
+    transform: scale(0.95);
   }
   .animate-float { animation: gentle-float 5s ease-in-out infinite; }
   .animate-float-slow { animation: gentle-float 6s ease-in-out infinite; }

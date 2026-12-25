@@ -60,10 +60,27 @@ export default function TopBar({ onMenuClick }) {
   const translatedTitle = moduleKeyMap[pathname] ? t(moduleKeyMap[pathname], lang) : mod.label
 
   return (
-    <header className="app-topbar sticky top-0 z-30 flex items-center gap-3 border-b px-4 py-3 sm:px-6">
-      <button onClick={onMenuClick} className="rounded-lg p-2 text-ink hover:bg-ink/5 lg:hidden">
-        <Menu className="h-5 w-5" />
-      </button>
+    <header className="app-topbar sticky top-0 z-30 flex items-center gap-2.5 border-b px-4 py-3 sm:px-6">
+      <div className="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={onMenuClick}
+          aria-label="Open navigation menu"
+          className="hamburger-menu-btn flex h-9 w-9 items-center justify-center rounded-xl lg:hidden"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          className="flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-surface text-muted transition-colors hover:bg-tint hover:text-primary"
+        >
+          <ThemeIcon className="h-4 w-4" />
+        </button>
+      </div>
 
       <div className="min-w-0">
         <p className="truncate font-display text-sm font-bold text-ink sm:text-base">{translatedTitle}</p>
@@ -114,15 +131,7 @@ export default function TopBar({ onMenuClick }) {
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-surface text-muted transition-colors hover:bg-tint hover:text-primary"
-        >
-          <ThemeIcon className="h-4 w-4" />
-        </button>
+        {/* Language & Notifications */}
 
         <button className="relative rounded-xl border border-border bg-surface p-2.5 text-muted hover:text-primary">
           <Bell className="h-4 w-4" />

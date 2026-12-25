@@ -57,7 +57,13 @@ export default function AdminLayout() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="app-topbar sticky top-0 z-30 flex items-center gap-3 border-b px-4 py-3.5 sm:px-6">
-          <button onClick={() => setOpen(true)} className="rounded-lg p-2 text-ink hover:bg-ink/5 lg:hidden">
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            aria-label="Toggle admin menu"
+            aria-expanded={open}
+            className={`hamburger-menu-btn flex h-9 w-9 items-center justify-center rounded-xl lg:hidden ${open ? 'is-active' : ''}`}
+          >
             <Menu className="h-5 w-5" />
           </button>
           <p className="font-display text-sm font-bold text-ink sm:text-base">Admin Dashboard</p>

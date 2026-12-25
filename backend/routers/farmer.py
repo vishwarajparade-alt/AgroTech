@@ -14,6 +14,17 @@ from typing import Optional, Dict, Any, List, Literal
 from fastapi import APIRouter, HTTPException, Header
 from pydantic import BaseModel, Field
 
+from services.otp_service import (
+    create_and_send_otp,
+    get_provider_capabilities,
+    issue_reset_token,
+    peek_pending_registration,
+    pop_pending_registration,
+    save_pending_registration,
+    verify_and_consume_reset_token,
+    verify_otp_challenge,
+)
+
 router = APIRouter(prefix="/api", tags=["farmer"])
 
 PROJECT_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -159,11 +170,18 @@ def validate_email(email: str) -> str:
         raise HTTPException(status_code=422, detail="Enter a valid email address.")
     return email
 
+def validate_password_rules(password: str):
+    """Consistent password rule: min 5 chars, >=1 letter (A-Z/a-z), >=1 digit (0-9). Special symbols optional."""
+    if not 5 <= len(password) <= 64:
+        raise HTTPException(status_code=422, detail="Password must be at least 5 characters long (max 64).")
+    if not re.search(r"[A-Za-z]", password):
+        raise HTTPException(status_code=422, detail="Password must include at least one letter (A–Z or a–z).")
+    if not re.search(r"[0-9]", password):
+        raise HTTPException(status_code=422, detail="Password must include at least one numeric digit (0–9).")
+
+
 def validate_registration_password(password: str):
-    if not 5 <= len(password) <= 8:
-        raise HTTPException(status_code=422, detail="Password must be 5 to 8 characters long.")
-    if not re.search(r"[^A-Za-z0-9\s]", password):
-        raise HTTPException(status_code=422, detail="Password must include at least one special symbol.")
+    validate_password_rules(password)
 
 # In-memory session tokens: token -> email/identifier
 TOKEN_STORE: Dict[str, str] = {
@@ -214,6 +232,8 @@ class FarmerRegisterRequest(BaseModel):
     mobile: str
     email: str
     password: str
+    verificationChannel: Literal["email", "mobile"] = "email"
+    otp: Optional[str] = None
     state: str = "Maharashtra"
     district: str = "Nashik"
     village: str = "Sinnar"
@@ -223,6 +243,31 @@ class FarmerRegisterRequest(BaseModel):
     language: str = "English"
     currentCrop: Optional[str] = "Soybean"
     season: Optional[str] = "Kharif 2026"
+
+class RegisterVerifyOtpRequest(BaseModel):
+    email: Optional[str] = None
+    mobile: Optional[str] = None
+    channel: Literal["email", "mobile"] = "email"
+    otp: str = Field(min_length=4, max_length=12)
+
+class ForgotPasswordRequestOtp(BaseModel):
+    identifier: str = Field(min_length=3, max_length=254)
+    channel: Literal["auto", "email", "mobile"] = "auto"
+
+class ForgotPasswordVerifyOtp(BaseModel):
+    identifier: str = Field(min_length=3, max_length=254)
+    channel: Literal["email", "mobile"] = "email"
+    otp: str = Field(min_length=4, max_length=12)
+
+class ResetPasswordConfirmRequest(BaseModel):
+    reset_token: str = Field(min_length=10, max_length=1024)
+    new_password: str = Field(min_length=5, max_length=64)
+    confirm_password: str = Field(min_length=5, max_length=64)
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=64)
+    new_password: str = Field(min_length=5, max_length=64)
+    confirm_password: str = Field(min_length=5, max_length=64)
 
 class FarmerLoginRequest(BaseModel):
     email: str
@@ -295,35 +340,77 @@ def format_rupees(amount: float) -> str:
     rounded_amount = round(amount)
     return f"₹{rounded_amount:,}"
 
-@router.post("/auth/register")
-def register_farmer(req: FarmerRegisterRequest):
-    farmers = load_farmers()
-    email_key = validate_email(req.email)
-    mobile_key = req.mobile.strip().replace(" ", "").replace("-", "")
-    validate_registration_password(req.password)
-    if not re.fullmatch(r"[6-9]\d{9}", mobile_key):
-        raise HTTPException(status_code=422, detail="Enter a valid 10-digit mobile number.")
+def _normalize_mobile(raw_mobile: str) -> str:
+    digits = re.sub(r"\D", "", raw_mobile or "")
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    elif len(digits) == 11 and digits.startswith("0"):
+        digits = digits[1:]
+    return digits
 
+
+def _ensure_not_duplicate(farmers: Dict[str, Any], email_key: str, mobile_key: str) -> None:
     if email_key in farmers or mobile_key in farmers:
         raise HTTPException(status_code=409, detail="This email or mobile number is already registered. Please log in.")
     for farmer in farmers.values():
         if farmer.get("email", "").strip().lower() == email_key:
             raise HTTPException(status_code=409, detail="This email is already registered. Please log in.")
-        if farmer.get("mobile", "").replace(" ", "").replace("-", "") == mobile_key:
+        if _normalize_mobile(farmer.get("mobile", "")) == mobile_key:
             raise HTTPException(status_code=409, detail="This mobile number is already registered.")
 
-    farm_area_str = req.farmArea
+
+def _find_farmer_by_identifier(farmers: Dict[str, Any], identifier: str) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    raw = (identifier or "").strip()
+    lower = raw.lower()
+    if lower in farmers:
+        rec = farmers[lower]
+        return rec.get("email", lower).strip().lower(), rec
+    mobile = _normalize_mobile(raw)
+    if re.fullmatch(r"[6-9]\d{9}", mobile):
+        if mobile in farmers:
+            rec = farmers[mobile]
+            return rec.get("email", "").strip().lower(), rec
+        for rec in farmers.values():
+            if _normalize_mobile(rec.get("mobile", "")) == mobile:
+                return rec.get("email", "").strip().lower(), rec
+    for rec in farmers.values():
+        if rec.get("email", "").strip().lower() == lower:
+            return lower, rec
+    return None, None
+
+
+@router.get("/auth/otp/providers")
+def otp_provider_status():
+    """Report which real OTP delivery channels (email/SMS) are configured on the backend."""
+    return {"channels": get_provider_capabilities()}
+
+
+@router.post("/auth/register/request-otp")
+def request_registration_otp(req: FarmerRegisterRequest):
+    farmers = load_farmers()
+    if not req.name.strip():
+        raise HTTPException(status_code=422, detail="Full name is required.")
+    email_key = validate_email(req.email)
+    mobile_key = _normalize_mobile(req.mobile)
+    validate_password_rules(req.password)
+    if not re.fullmatch(r"[6-9]\d{9}", mobile_key):
+        raise HTTPException(status_code=422, detail="Enter a valid 10-digit Indian mobile number.")
+
+    _ensure_not_duplicate(farmers, email_key, mobile_key)
+
+    farm_area_str = req.farmArea.strip() or "5 acres"
     if not farm_area_str.lower().endswith(("acres", "acre")):
         farm_area_str = f"{farm_area_str} acres"
 
-    farmer_id_code = f"{req.state[:2].upper()}-{req.district[:3].upper()}-2026-{str(uuid.uuid4().int)[:4]}"
-    farmer_data = {
-        "id": f"farmer_{uuid.uuid4().hex[:8]}",
+    channel = req.verificationChannel
+    target = email_key if channel == "email" else mobile_key
+
+    # Hash password BEFORE storing pending unverified profile (never persist plaintext)
+    pending_profile = {
         "name": req.name.strip(),
         "mobile": mobile_key,
-        "phone": f"+91 {mobile_key[-10:]}",
         "email": email_key,
-        "password": hash_password(req.password),
+        "password_hash": hash_password(req.password),
         "state": req.state.strip(),
         "district": req.district.strip(),
         "village": req.village.strip(),
@@ -333,34 +420,199 @@ def register_farmer(req: FarmerRegisterRequest):
         "currentCrop": req.currentCrop or "Soybean",
         "season": req.season or "Kharif 2026",
         "language": req.language or "English",
-        "farmerId": farmer_id_code,
-        "registeredAt": "Today"
+        "channel": channel,
     }
-    farmers[email_key] = farmer_data
-    farmers[mobile_key] = farmer_data
+    save_pending_registration(DATA_DIR, email_key, pending_profile)
+
+    delivery = create_and_send_otp(DATA_DIR, AUTH_SECRET, "register", channel, target)
+    return {
+        **delivery,
+        "email": email_key,
+        "mobile": mobile_key,
+    }
+
+
+@router.post("/auth/register/verify-otp")
+def verify_registration_otp(req: RegisterVerifyOtpRequest):
+    ident = (req.email or req.mobile or "").strip().lower()
+    if not ident:
+        raise HTTPException(status_code=422, detail="Email or mobile is required for OTP verification.")
+    pending = peek_pending_registration(DATA_DIR, ident)
+    if not pending:
+        raise HTTPException(status_code=400, detail="Registration session expired or not found. Please submit the form again.")
+
+    channel = req.channel or pending.get("channel") or "email"
+    target = pending["email"] if channel == "email" else pending["mobile"]
+    verify_otp_challenge(DATA_DIR, AUTH_SECRET, "register", channel, target, req.otp, consume_immediately=True)
+
+    # Double-check duplicates right before account activation
+    farmers = load_farmers()
+    _ensure_not_duplicate(farmers, pending["email"], pending["mobile"])
+    pop_pending_registration(DATA_DIR, pending["email"])
+
+    farmer_id_code = f"{pending['state'][:2].upper()}-{pending['district'][:3].upper()}-2026-{str(uuid.uuid4().int)[:4]}"
+    farmer_data = {
+        "id": f"farmer_{uuid.uuid4().hex[:8]}",
+        "name": pending["name"],
+        "mobile": pending["mobile"],
+        "phone": f"+91 {pending['mobile'][-10:]}",
+        "email": pending["email"],
+        "password": pending["password_hash"],
+        "state": pending["state"],
+        "district": pending["district"],
+        "village": pending["village"],
+        "farmArea": pending["farmArea"],
+        "soilType": pending["soilType"],
+        "waterAvailability": pending["waterAvailability"],
+        "currentCrop": pending["currentCrop"],
+        "season": pending["season"],
+        "language": pending["language"],
+        "farmerId": farmer_id_code,
+        "registeredAt": datetime.now(timezone.utc).date().isoformat(),
+        "verified": True,
+        "verifiedVia": channel,
+    }
+    farmers[pending["email"]] = farmer_data
+    farmers[pending["mobile"]] = farmer_data
     save_farmers(farmers)
 
-    # Issue auth token
-    token = issue_auth_token(email_key)
-    TOKEN_STORE[token] = email_key
-
-    # Return profile without password
+    token = issue_auth_token(pending["email"])
+    TOKEN_STORE[token] = pending["email"]
     safe_profile = {k: v for k, v in farmer_data.items() if k != "password"}
     return {
         "status": "success",
-        "message": "Farmer registered successfully",
+        "message": "Email/Mobile verified and farmer account created successfully.",
         "token": token,
-        "farmer": safe_profile
+        "farmer": safe_profile,
     }
+
+
+@router.post("/auth/register")
+def register_farmer(req: FarmerRegisterRequest):
+    """Requires OTP verification before activating any new farmer account."""
+    if not req.otp or not req.otp.strip():
+        raise HTTPException(
+            status_code=403,
+            detail="Real OTP verification is required to activate a new account. Use /api/auth/register/request-otp first.",
+        )
+    email_key = validate_email(req.email)
+    mobile_key = _normalize_mobile(req.mobile)
+    # Prepare pending and verify OTP atomically
+    request_registration_otp(req)
+    return verify_registration_otp(
+        RegisterVerifyOtpRequest(
+            email=email_key,
+            mobile=mobile_key,
+            channel=req.verificationChannel,
+            otp=req.otp,
+        )
+    )
+
+
+@router.post("/auth/forgot-password/request-otp")
+def forgot_password_request_otp(req: ForgotPasswordRequestOtp):
+    farmers = load_farmers()
+    email_key, farmer_data = _find_farmer_by_identifier(farmers, req.identifier)
+    if not farmer_data or not email_key:
+        raise HTTPException(status_code=404, detail="No registered account was found for that email address or mobile number.")
+
+    mobile_num = _normalize_mobile(farmer_data.get("mobile", ""))
+    caps = get_provider_capabilities()
+
+    if req.channel == "auto":
+        # Pick the channel matching the user's input when available
+        input_is_mobile = re.fullmatch(r"[6-9]\d{9}", _normalize_mobile(req.identifier)) is not None
+        if input_is_mobile and caps["sms"]:
+            channel = "mobile"
+        elif caps["email"]:
+            channel = "email"
+        elif caps["sms"] and mobile_num:
+            channel = "mobile"
+        else:
+            channel = "mobile" if input_is_mobile else "email"
+    else:
+        channel = req.channel
+
+    target = email_key if channel == "email" else mobile_num
+    if not target:
+        raise HTTPException(status_code=400, detail=f"No valid {channel} contact is saved for this account.")
+
+    res = create_and_send_otp(DATA_DIR, AUTH_SECRET, "reset", channel, target)
+    return {
+        **res,
+        "resolved_channel": channel,
+    }
+
+
+@router.post("/auth/forgot-password/verify-otp")
+def forgot_password_verify_otp(req: ForgotPasswordVerifyOtp):
+    farmers = load_farmers()
+    email_key, farmer_data = _find_farmer_by_identifier(farmers, req.identifier)
+    if not farmer_data or not email_key:
+        raise HTTPException(status_code=404, detail="Account not found.")
+
+    mobile_num = _normalize_mobile(farmer_data.get("mobile", ""))
+    target = email_key if req.channel == "email" else mobile_num
+    if not target:
+        raise HTTPException(status_code=400, detail="Verification target missing for this account.")
+
+    record = verify_otp_challenge(DATA_DIR, AUTH_SECRET, "reset", req.channel, target, req.otp, consume_immediately=False)
+    reset_token = issue_reset_token(AUTH_SECRET, email_key, record["challenge_id"])
+    return {
+        "status": "verified",
+        "message": "OTP verified successfully. You may now set a new password.",
+        "reset_token": reset_token,
+    }
+
+
+@router.post("/auth/forgot-password/reset")
+def forgot_password_reset(req: ResetPasswordConfirmRequest):
+    if req.new_password != req.confirm_password:
+        raise HTTPException(status_code=422, detail="New password and confirm password do not match.")
+    validate_password_rules(req.new_password)
+
+    email_key = verify_and_consume_reset_token(DATA_DIR, AUTH_SECRET, req.reset_token)
+    farmers = load_farmers()
+    farmer_data = farmers.get(email_key)
+    if not farmer_data:
+        raise HTTPException(status_code=404, detail="Account no longer exists.")
+
+    farmer_data["password"] = hash_password(req.new_password)
+    farmers[email_key] = farmer_data
+    mobile_num = _normalize_mobile(farmer_data.get("mobile", ""))
+    if mobile_num:
+        farmers[mobile_num] = farmer_data
+    save_farmers(farmers)
+
+    return {"status": "success", "message": "Your password has been updated securely. Please log in with your new password."}
+
+
+@router.post("/farmer/change-password")
+def change_farmer_password(req: ChangePasswordRequest, authorization: Optional[str] = Header(None)):
+    farmers, user_email, farmer = get_authenticated_farmer(authorization)
+    if not verify_password(req.current_password, farmer.get("password", "")):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if req.new_password != req.confirm_password:
+        raise HTTPException(status_code=422, detail="New password and confirm password do not match.")
+    validate_password_rules(req.new_password)
+
+    farmer["password"] = hash_password(req.new_password)
+    farmers[user_email] = farmer
+    mobile_num = _normalize_mobile(farmer.get("mobile", ""))
+    if mobile_num:
+        farmers[mobile_num] = farmer
+    save_farmers(farmers)
+    return {"status": "success", "message": "Password changed successfully."}
+
 
 @router.post("/auth/login")
 def login_farmer(req: FarmerLoginRequest):
     farmers = load_farmers()
-    login_id = validate_email(req.email)
-    farmer_data = farmers.get(login_id)
+    _, farmer_data = _find_farmer_by_identifier(farmers, req.email)
     if not farmer_data or not verify_password(req.password, farmer_data.get("password", "")):
-        raise HTTPException(status_code=401, detail="Incorrect email or password.")
+        raise HTTPException(status_code=401, detail="Incorrect email/mobile or password.")
 
+    login_id = farmer_data.get("email", "").strip().lower()
     # Upgrade an existing plain-text password after a successful login.
     if not farmer_data["password"].startswith("pbkdf2_sha256$"):
         farmer_data["password"] = hash_password(req.password)
@@ -369,8 +621,8 @@ def login_farmer(req: FarmerLoginRequest):
             farmers[farmer_data["mobile"]] = farmer_data
         save_farmers(farmers)
 
-    token = issue_auth_token(farmer_data["email"])
-    TOKEN_STORE[token] = farmer_data["email"]
+    token = issue_auth_token(login_id)
+    TOKEN_STORE[token] = login_id
 
     safe_profile = {k: v for k, v in farmer_data.items() if k != "password"}
     return {

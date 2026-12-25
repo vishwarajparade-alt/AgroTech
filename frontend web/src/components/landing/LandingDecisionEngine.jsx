@@ -37,7 +37,7 @@ export default function LandingDecisionEngine() {
             The Core Innovation
           </span>
           <h2 className="mt-4 font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl">
-            The AgroTech AI <span className="gradient-text">Decision Engine</span>
+            Unified Smart <span className="gradient-text">Farm Intelligence</span>
           </h2>
           <p className="mt-4 text-base text-ink-soft">
             Every module feeds one neural core. Weather, soil, crop, budget, market and
@@ -69,7 +69,7 @@ export default function LandingDecisionEngine() {
                   <BrainCircuit className="h-11 w-11 text-white" />
                 </motion.span>
                 <span className="max-w-[9rem] text-center font-display text-xs font-bold text-ink">
-                  AgroTech AI Decision Engine
+                  Farm Intelligence Core
                 </span>
                 <ArrowRight className="hidden h-5 w-5 text-agri/50 lg:block" />
               </div>
@@ -91,7 +91,7 @@ export default function LandingDecisionEngine() {
                 to="/decision-engine"
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald to-forest px-6 py-3 text-sm font-semibold text-white shadow-glow transition-colors btn-primary"
               >
-                Explore the Decision Engine
+                Explore Farm Intelligence
                 <ArrowRight className="h-4 w-4" />
               </Link>
             </div>

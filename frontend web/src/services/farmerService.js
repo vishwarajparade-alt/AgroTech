@@ -41,16 +41,74 @@ function mergeSavedWeatherLocation(profile) {
   }
 }
 
-export async function registerFarmer(data) {
+export async function getOtpProviderStatus() {
+  try {
+    const res = await apiClient.get('/api/auth/otp/providers')
+    return res.data?.channels || { email: false, sms: false }
+  } catch {
+    return { email: false, sms: false }
+  }
+}
+
+export async function requestRegistrationOtp(data) {
   const normalizedData = { ...data, email: data.email.trim().toLowerCase() }
-  const res = await apiClient.post('/api/auth/register', normalizedData)
+  const res = await apiClient.post('/api/auth/register/request-otp', normalizedData, { timeout: 25000 })
+  return res.data
+}
+
+export async function verifyRegistrationOtp({ email, mobile, channel, otp }) {
+  const res = await apiClient.post('/api/auth/register/verify-otp', {
+    email: email ? email.trim().toLowerCase() : undefined,
+    mobile: mobile ? mobile.trim() : undefined,
+    channel: channel || 'email',
+    otp: String(otp || '').trim(),
+  })
   if (!res.data?.token || !res.data?.farmer) {
-    throw new Error('The server did not confirm your registration.')
+    throw new Error('The server did not confirm your OTP verification.')
   }
   localStorage.setItem('agrotech_token', res.data.token)
   localStorage.setItem('agrotech_user', JSON.stringify(res.data.farmer))
   localStorage.setItem('agrotech_registered_email', res.data.farmer.email)
   return res.data.farmer
+}
+
+export async function requestForgotPasswordOtp(identifier, channel = 'auto') {
+  const res = await apiClient.post('/api/auth/forgot-password/request-otp', {
+    identifier: String(identifier || '').trim(),
+    channel,
+  }, { timeout: 25000 })
+  return res.data
+}
+
+export async function verifyForgotPasswordOtp(identifier, channel, otp) {
+  const res = await apiClient.post('/api/auth/forgot-password/verify-otp', {
+    identifier: String(identifier || '').trim(),
+    channel,
+    otp: String(otp || '').trim(),
+  })
+  return res.data
+}
+
+export async function resetPasswordConfirm({ reset_token, new_password, confirm_password }) {
+  const res = await apiClient.post('/api/auth/forgot-password/reset', {
+    reset_token,
+    new_password,
+    confirm_password,
+  })
+  return res.data
+}
+
+export async function changeFarmerPassword({ current_password, new_password, confirm_password }) {
+  const res = await apiClient.post('/api/farmer/change-password', {
+    current_password,
+    new_password,
+    confirm_password,
+  })
+  return res.data
+}
+
+export async function registerFarmer(data) {
+  return verifyRegistrationOtp(data)
 }
 
 export async function loginFarmer(credentials) {

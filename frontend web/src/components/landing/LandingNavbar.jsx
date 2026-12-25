@@ -7,7 +7,7 @@ import { useTheme } from '../../context/ThemeContext.jsx'
 const links = [
   { label: 'Home', href: '#top' },
   { label: 'Features', href: '#modules' },
-  { label: 'AI Decision Engine', href: '#decision-engine' },
+  { label: 'Farm Intelligence', href: '#decision-engine' },
   { label: 'How It Works', href: '#how-it-works' },
   { label: 'About', href: '#stats' },
 ]
@@ -66,55 +66,50 @@ export default function LandingNavbar() {
           ))}
         </nav>
 
-        {/* Desktop Buttons */}
-        <div className="hidden items-center gap-3 lg:flex">
+        {/* Right Controls: Desktop Auth + Hamburger (mobile) + Single Dark Mode Button */}
+        <div className="flex items-center gap-2 sm:gap-3">
+          <div className="hidden items-center gap-3 lg:flex">
+            <Link
+              to="/login"
+              className="text-sm font-semibold text-ink-soft transition-colors hover:text-agri"
+            >
+              Login
+            </Link>
+
+            <Link
+              to="/register"
+              className="rounded-xl bg-gradient-to-r from-emerald to-forest px-5 py-2.5 text-sm font-semibold text-white shadow-glow transition-colors btn-primary"
+            >
+              Get Started
+            </Link>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            aria-label="Toggle menu"
+            aria-expanded={open}
+            className={`hamburger-menu-btn flex h-10 w-10 items-center justify-center rounded-xl lg:hidden ${
+              open ? 'is-active' : ''
+            }`}
+          >
+            {open ? (
+              <X className="h-5 w-5" />
+            ) : (
+              <Menu className="h-5 w-5" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-surface text-muted hover:bg-tint hover:text-primary"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-surface text-muted transition-colors hover:bg-tint hover:text-primary"
           >
             <ThemeIcon className="h-4 w-4" />
           </button>
-
-          <Link
-            to="/login"
-            className="text-sm font-semibold text-ink-soft transition-colors hover:text-agri"
-          >
-            Login
-          </Link>
-
-          <Link
-            to="/register"
-            className="rounded-xl bg-gradient-to-r from-emerald to-forest px-5 py-2.5 text-sm font-semibold text-white shadow-glow transition-colors btn-primary"
-          >
-            Get Started
-          </Link>
         </div>
-
-        {/* Mobile Menu Button */}
-        <button
-          type="button"
-          onClick={toggleTheme}
-          aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="mr-2 inline-flex h-10 w-10 items-center justify-center rounded-full border border-border bg-surface text-muted lg:hidden"
-        >
-          <ThemeIcon className="h-4 w-4" />
-        </button>
-
-        <button
-          onClick={() => setOpen((o) => !o)}
-          aria-label="Toggle menu"
-          className="flex h-9 w-9 items-center justify-center rounded-full text-ink lg:hidden"
-        >
-          {open ? (
-            <X className="h-5 w-5" />
-          ) : (
-            <Menu className="h-5 w-5" />
-          )}
-        </button>
       </div>
 
       {/* Mobile Navigation */}

@@ -29,6 +29,11 @@ export function AuthProvider({ children }) {
     return farmer
   }
 
+  const completeOtpRegistration = (farmer) => {
+    setUser(farmer)
+    return farmer
+  }
+
   const updateUserProfile = (updatedProfile) => {
     setUser((prev) => ({ ...prev, ...updatedProfile }))
   }
@@ -46,6 +51,7 @@ export function AuthProvider({ children }) {
         isAuthenticated: !!user,
         login,
         register,
+        completeOtpRegistration,
         logout,
         updateUserProfile,
       }}

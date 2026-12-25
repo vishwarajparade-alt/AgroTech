@@ -124,7 +124,7 @@ export default function DecisionEngine() {
     <>
       <SectionHeader
         eyebrow="The Core Innovation"
-        title="AgroTech AI Decision Engine"
+        title="Unified Farm Intelligence"
         description="Every module feeds one neural core. Weather, soil, crop, budget, market and disease-risk signals are fused into a single, explainable recommendation for your farm."
       />
 
@@ -186,12 +186,12 @@ export default function DecisionEngine() {
             />
           ))}
 
-          {/* AgroTech AI Decision Engine */}
+          {/* Farm Intelligence Core */}
           <Node
             x={centerX}
             y={centerY}
             icon={Sprout}
-            label="AgroTech AI Decision Engine"
+            label="Farm Intelligence Core"
             tone="from-forest via-emerald to-olive"
             big
           />
@@ -247,7 +247,7 @@ export default function DecisionEngine() {
         </div>
 
         <p className="text-center font-display text-sm font-bold text-ink">
-          AgroTech AI Decision Engine
+          Farm Intelligence Core
         </p>
 
         <GlassCard className="p-5">
