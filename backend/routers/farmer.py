@@ -390,8 +390,9 @@ def otp_provider_status():
 @router.post("/auth/otp/test-email")
 def test_official_smtp_delivery():
     """
-    Safe diagnostic endpoint restricted strictly to the configured official SMTP_USER account.
-    Sends a rate-limited connectivity test email without exposing credentials or OTPs.
+    Safe diagnostic endpoint restricted strictly to agrotechai.official@gmail.com.
+    Tests Resend HTTP API first when RESEND_API_KEY is set, otherwise Gmail SMTP,
+    with a 60-second cooldown and without exposing credentials or OTPs.
     """
     return run_smtp_delivery_test(DATA_DIR)
 

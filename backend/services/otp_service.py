@@ -500,18 +500,83 @@ def _build_otp_email_message(
     return msg
 
 
+OFFICIAL_TEST_EMAIL = "agrotechai.official@gmail.com"
+
+
+def _send_via_resend(
+    resend_key: str,
+    from_email: str,
+    recipient_email: str,
+    subject: str,
+    text_body: str,
+    purpose_label: str,
+) -> Optional[str]:
+    recipient_masked = mask_contact("email", recipient_email)
+    logger.info(
+        "Resend email delivery attempt | purpose=%s from=%s recipient=%s",
+        purpose_label,
+        from_email,
+        recipient_masked,
+    )
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            res = client.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
+                json={"from": from_email, "to": [recipient_email], "subject": subject, "text": text_body},
+            )
+        if 200 <= res.status_code < 300:
+            email_id = None
+            try:
+                email_id = res.json().get("id")
+            except Exception:
+                pass
+            logger.info(
+                "Resend email delivered | purpose=%s recipient=%s status=%d id=%s",
+                purpose_label,
+                recipient_masked,
+                res.status_code,
+                email_id,
+            )
+            return email_id
+
+        provider_detail = ""
+        try:
+            err_json = res.json()
+            provider_detail = str(err_json.get("message") or err_json.get("name") or "").strip()[:200]
+        except Exception:
+            provider_detail = ""
+        logger.error(
+            "Resend email API rejected delivery | purpose=%s from=%s recipient=%s status=%d detail=%s",
+            purpose_label,
+            from_email,
+            recipient_masked,
+            res.status_code,
+            provider_detail,
+        )
+        suffix = f": {provider_detail}" if provider_detail else "."
+        raise HTTPException(
+            status_code=502,
+            detail=f"Email OTP provider (Resend) rejected delivery with status {res.status_code}{suffix}",
+        )
+    except httpx.HTTPError as exc:
+        logger.error(
+            "Resend email HTTP error | purpose=%s recipient=%s exc=%s",
+            purpose_label,
+            recipient_masked,
+            type(exc).__name__,
+        )
+        raise HTTPException(status_code=502, detail=f"Could not reach Resend email API ({type(exc).__name__}).") from exc
+
+
 def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) -> None:
     sync_backend_env()
     recipient_masked = mask_contact("email", recipient_email)
 
-    # 1. Resend HTTP API (optional HTTPS port-443 provider if explicitly configured)
+    # 1. Resend HTTP API (checked BEFORE Gmail SMTP; uses HTTPS port 443)
     resend_key = _clean_env("RESEND_API_KEY", "")
     if resend_key:
-        from_email = (
-            _clean_env("RESEND_FROM_EMAIL", "")
-            or _clean_env("SMTP_FROM_EMAIL", "")
-            or "AgroTech AI <onboarding@resend.dev>"
-        )
+        from_email = _clean_env("RESEND_FROM_EMAIL", "") or "AgroTech AI <onboarding@resend.dev>"
         subject = f"AgroTech AI — Your Verification OTP ({purpose_label})"
         body = (
             f"Namaste,\n\n"
@@ -521,24 +586,8 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
             f"Do not share this code with anyone.\n\n"
             f"— AgroTech AI Security Team"
         )
-        try:
-            with httpx.Client(timeout=15.0) as client:
-                res = client.post(
-                    "https://api.resend.com/emails",
-                    headers={"Authorization": f"Bearer {resend_key}", "Content-Type": "application/json"},
-                    json={"from": from_email, "to": [recipient_email], "subject": subject, "text": body},
-                )
-            if 200 <= res.status_code < 300:
-                logger.info("Resend email OTP delivered | purpose=%s recipient=%s status=%d", purpose_label, recipient_masked, res.status_code)
-                return
-            logger.error("Resend email API rejected delivery | purpose=%s recipient=%s status=%d", purpose_label, recipient_masked, res.status_code)
-            raise HTTPException(
-                status_code=502,
-                detail=f"Email OTP provider (Resend) rejected delivery with status {res.status_code}.",
-            )
-        except httpx.HTTPError as exc:
-            logger.error("Resend email HTTP error | purpose=%s recipient=%s exc=%s", purpose_label, recipient_masked, type(exc).__name__)
-            raise HTTPException(status_code=502, detail=f"Could not reach Resend email API ({type(exc).__name__}).") from exc
+        _send_via_resend(resend_key, from_email, recipient_email, subject, body, purpose_label)
+        return
 
     # 2. SMTP (Gmail App Password default host smtp.gmail.com port 587 STARTTLS, with 465 SSL fallback)
     cfg = _read_smtp_config()
@@ -564,17 +613,12 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
 def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
     """
     Safe diagnostic test endpoint helper: sends a non-OTP connectivity test message
-    strictly to the server's configured official SMTP_USER account, with a 60s cooldown.
+    strictly to agrotechai.official@gmail.com, checking Resend first (if RESEND_API_KEY
+    is set) and otherwise SMTP, with a 60s cooldown.
     """
-    cfg = _read_smtp_config()
-    if not (cfg["host"] and cfg["user"] and cfg["password"]):
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "SMTP is not fully configured. Verify SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD "
-                "are set on the server."
-            ),
-        )
+    sync_backend_env()
+    target_email = OFFICIAL_TEST_EMAIL
+    masked = mask_contact("email", target_email)
 
     challenges_path = data_dir / "otp_challenges.json"
     store = _load_json_store(challenges_path)
@@ -586,11 +630,45 @@ def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
         wait_s = OTP_COOLDOWN_SECONDS - (now - last_sent)
         raise HTTPException(
             status_code=429,
-            detail=f"SMTP diagnostic test is rate-limited. Wait {wait_s} seconds before testing again.",
+            detail=f"Email diagnostic test is rate-limited. Wait {wait_s} seconds before testing again.",
         )
 
-    target_email = cfg["user"]
-    masked = mask_contact("email", target_email)
+    resend_key = _clean_env("RESEND_API_KEY", "")
+    if resend_key:
+        from_email = _clean_env("RESEND_FROM_EMAIL", "") or "AgroTech AI <onboarding@resend.dev>"
+        subject = "AgroTech AI — Official Resend Email Diagnostic Test"
+        body = (
+            f"AgroTech AI Resend Diagnostic Test succeeded at unix timestamp {now}.\n"
+            f"Sender: {from_email}\n"
+            f"No OTP or sensitive credential data is included in this diagnostic message."
+        )
+        email_id = _send_via_resend(resend_key, from_email, target_email, subject, body, "Resend Diagnostic Test")
+        store[diag_key] = {
+            "purpose": "diagnostic",
+            "channel": "email",
+            "created_at": now,
+            "last_sent_at": now,
+        }
+        _atomic_write_json(challenges_path, store)
+        return {
+            "status": "ok",
+            "provider": "resend",
+            "from_email": from_email,
+            "target": masked,
+            "message_id": email_id,
+            "message": f"Diagnostic test email delivered via Resend from {from_email} to {masked}.",
+        }
+
+    cfg = _read_smtp_config()
+    if not (cfg["host"] and cfg["user"] and cfg["password"]):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Email delivery is not configured. Set RESEND_API_KEY (recommended for cloud hosts) or "
+                "SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD on the server."
+            ),
+        )
+
     msg = EmailMessage()
     msg["Subject"] = "AgroTech AI — Official Gmail SMTP Diagnostic Test"
     msg["From"] = cfg["from_addr"]
@@ -613,6 +691,7 @@ def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
     return {
         "status": "ok",
         "provider": "smtp",
+        "from_email": cfg["from_addr"],
         "target": masked,
         "host": delivery["host"],
         "configured_port": cfg["port"],
