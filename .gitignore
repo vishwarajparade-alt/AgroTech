@@ -15,6 +15,7 @@ backend/.env.*
 backend/data/farmers.json
 backend/data/otp_challenges.json
 backend/data/pending_registrations.json
+backend/data/chat_threads/
 **/.auth_secret
 **/__pycache__/
 frontend web/.env

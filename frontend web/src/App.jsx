@@ -18,6 +18,7 @@ import DecisionEngine from './components/dashboard/DecisionEngine.jsx'
 import CropRecommendationPage from './pages/dashboard/CropRecommendationPage.jsx'
 
 import ProfilePage from './pages/dashboard/ProfilePage.jsx'
+import DiseaseDetectionPage from './pages/dashboard/DiseaseDetectionPage.jsx'
 import WeatherPage from './pages/dashboard/WeatherPage.jsx'
 import CropIntelligencePage from './pages/dashboard/CropIntelligencePage.jsx'
 import BudgetOptimizerPage from './pages/dashboard/BudgetOptimizerPage.jsx'
@@ -61,7 +62,7 @@ export default function App() {
               <Route path="/decision-engine" element={<DecisionEngine />} />
               <Route path="/crop-recommendation" element={<CropRecommendationPage />} />
               <Route path="/dashboard/crop-recommendation" element={<Navigate to="/crop-recommendation" replace />} />
-              <Route path="/disease-detection" element={<Navigate to="/ai-chat?mode=diagnosis" replace />} />
+              <Route path="/disease-detection" element={<DiseaseDetectionPage />} />
               <Route path="/weather" element={<WeatherPage />} />
               {/* Soil Health was removed; keep old bookmarks from reaching a 404 page. */}
               <Route path="/soil-analysis" element={<Navigate to="/dashboard" replace />} />

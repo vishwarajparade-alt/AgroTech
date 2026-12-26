@@ -1,48 +1,65 @@
 """
-AgroTech AI — Multilingual AI Agricultural Super Assistant Router
+AgroTech AI — ChatGPT-Style AI Assistant Router (No Ollama)
 
-Integrates:
-- Multilingual RAG Engine (services.agri_rag) across 55 crops & 16 farming domains
-- Dynamic Agricultural Comparison & Smart Recommendation Engine (services.comparison_engine)
-- Live Agmarknet Market Reference + APMC Benchmarks (routers.market)
-- Personalized Crop Recommendation Module (routers.crop)
-- Leaf Image Plant Disease Analysis Module (routers.disease)
-- Secure LLM Cascade (Gemini / Hugging Face / Local Ollama) + Fast Verified Fallback
-- SSE Streaming Endpoint (/api/chat/stream)
+Features:
+- Real Cloud AI Provider Orchestration & SSE Streaming (`services.ai_provider_service`)
+  supporting Google Gemini, OpenAI, and Hugging Face Inference Router.
+- User-Isolated Persistent Conversations (`services.chat_store`) with search, rename,
+  delete, clear-all, and message feedback (helpful/unhelpful).
+- Multilingual RAG Engine (`services.agri_rag`), Smart Comparison Engine
+  (`services.comparison_engine`), Live Agmarknet + APMC benchmarks, & Crop Recommendation hook.
+- General File/Image/Document Attachment validation & processing (`POST /api/chat/attachments`),
+  kept strictly independent from the Disease Detection lab (`/disease-detection`).
+- Legitimate Visual Reference Image Suggestions (`services.image_search_service`) when configured.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 import re
+import time
+import uuid
+import zlib
+from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-import httpx
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
+from PIL import Image
 from pydantic import BaseModel, Field
 
-from config import (
-    GEMINI_API_KEY,
-    GEMINI_MODEL,
-    HF_TOKEN,
-    OLLAMA_BASE_URL,
-    OLLAMA_MODEL,
-    get_hf_headers,
-)
 from routers.crop import CropRecommendationRequest, recommend_crops
-from routers.disease import analyze_leaf
+from routers.farmer import DATA_DIR, resolve_auth_token
 from routers.market import get_budget_market_reference
-from services.agri_rag import (
-    CROP_CATALOG,
-    AGRI_KNOWLEDGE_TOPICS,
-    detect_language,
-    retrieve_rag_context,
+from services.agri_rag import AGRI_KNOWLEDGE_TOPICS, CROP_CATALOG, detect_language, retrieve_rag_context
+from services.ai_provider_service import (
+    AIProviderError,
+    generate_ai_completion,
+    get_ai_engine_status,
+    stream_ai_completion,
+)
+from services.chat_store import (
+    clear_conversations,
+    create_conversation,
+    delete_conversation,
+    get_conversation,
+    list_conversations,
+    rename_conversation,
+    resolve_chat_owner_key,
+    save_exchange_to_conversation,
+    set_message_feedback,
 )
 from services.comparison_engine import run_comparison_engine
+from services.image_search_service import get_image_provider_status, search_relevant_images
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
+ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"}
+ALLOWED_DOC_EXTENSIONS = {".txt", ".csv", ".md", ".markdown", ".json", ".log", ".pdf"}
 
 # APMC Mandi / MSP Benchmark Prices (₹/quintal) across 55 Indian crops
 MARKET_BENCHMARKS: Dict[str, Dict[str, Any]] = {
@@ -115,20 +132,47 @@ for _c in CROP_CATALOG:
 
 class ConversationTurn(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(min_length=1, max_length=6000)
+    content: str = Field(min_length=1, max_length=12000)
+
+
+class ChatAttachmentInput(BaseModel):
+    id: Optional[str] = None
+    kind: Literal["image", "document"]
+    filename: str = Field(min_length=1, max_length=255)
+    mime_type: str = Field(min_length=1, max_length=120)
+    size_bytes: int = Field(ge=0, le=MAX_ATTACHMENT_BYTES)
+    base64: Optional[str] = None
+    extracted_text: Optional[str] = Field(default=None, max_length=16000)
 
 
 class ChatMessage(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
-    language: Literal["English", "Marathi", "Hindi", "auto"] = "auto"
-    history: List[ConversationTurn] = Field(default_factory=list, max_length=16)
+    message: str = Field(min_length=1, max_length=8000)
+    language: str = "auto"
+    history: List[ConversationTurn] = Field(default_factory=list, max_length=24)
     farmer: Optional[Dict[str, Any]] = None
     weather: Optional[Dict[str, Any]] = None
     model: Optional[str] = None
+    conversation_id: Optional[str] = None
+    attachments: List[ChatAttachmentInput] = Field(default_factory=list, max_length=4)
+    regenerate: bool = False
+
+
+class ConversationCreateRequest(BaseModel):
+    title: Optional[str] = Field(default="New Chat", max_length=80)
+    model: Optional[str] = None
+    language: Optional[str] = "auto"
+
+
+class ConversationRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+
+
+class FeedbackRequest(BaseModel):
+    message_id: str = Field(min_length=1, max_length=80)
+    rating: Literal["up", "down", "none"]
 
 
 def _sync_market_lookup(crop_name: str) -> Optional[Dict[str, Any]]:
-    """Lookup verified APMC / MSP benchmark reference synchronously for RAG & Comparison."""
     key = crop_name.lower().strip()
     bid = _NAME_TO_BENCHMARK_ID.get(key) or _NAME_TO_BENCHMARK_ID.get(re.sub(r"\s*\(.*?\)", "", key).strip())
     if not bid and key in MARKET_BENCHMARKS:
@@ -154,7 +198,6 @@ def _sync_market_lookup(crop_name: str) -> Optional[Dict[str, Any]]:
 
 
 async def _enrich_live_market(crop_name: str, farmer: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Query live Agmarknet data if DATA_GOV_IN_API_KEY is configured, otherwise benchmark."""
     state = (farmer or {}).get("state") or "Maharashtra"
     district = (farmer or {}).get("district")
     base_name = re.sub(r"\s*\(.*?\)", "", crop_name).strip()
@@ -181,14 +224,14 @@ async def _enrich_live_market(crop_name: str, farmer: Optional[Dict[str, Any]]) 
 
 def _farmer_context(farmer: Optional[Dict[str, Any]]) -> str:
     if not farmer:
-        return "Farmer profile: not provided."
+        return ""
     allowed = (
-        "name", "state", "district", "location", "village", "farmArea",
+        "state", "district", "location", "village", "farmArea",
         "soilType", "waterAvailability", "waterSource", "currentCrop",
         "primaryCrop", "season", "language",
     )
     details = [f"{key}: {farmer[key]}" for key in allowed if farmer.get(key)]
-    return "Farmer profile: " + ("; ".join(details) if details else "not provided")
+    return ("Farmer field context: " + "; ".join(details)) if details else ""
 
 
 def _needs_crop_recommendation(query: str) -> bool:
@@ -206,7 +249,6 @@ async def _run_crop_recommender_hook(
     farmer: Optional[Dict[str, Any]],
     weather: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
-    """Call AgroTech AI's existing /api/crop recommendation scorer cleanly inside chat."""
     q = query.lower()
     farmer = farmer or {}
     season = "kharif" if "kharif" in q or "खरीफ" in q or "खरीप" in q else ("rabi" if "rabi" in q or "रबी" in q or "रब्बी" in q else farmer.get("season"))
@@ -238,19 +280,6 @@ async def _run_crop_recommender_hook(
         return None
 
 
-def _is_refusal(text: str) -> bool:
-    t = text.lower()
-    patterns = (
-        "as an ai",
-        "do not have access to real-time",
-        "don't have access to real-time",
-        "cannot provide the current price",
-        "i don't have current market",
-        "unable to provide real-time",
-    )
-    return any(p in t for p in patterns)
-
-
 def _weather_block(weather: Optional[Dict[str, Any]]) -> str:
     if not weather:
         return ""
@@ -261,407 +290,447 @@ def _weather_block(weather: Optional[Dict[str, Any]]) -> str:
     return f"Live Weather Reference: Temp={temp}°C, Condition={desc}, Humidity={hum}%, Rain Chance={rain}%."
 
 
-async def _call_llms(
-    system_prompt: str,
-    user_prompt: str,
-    history: List[ConversationTurn],
-    preferred_model: Optional[str] = None,
-) -> Optional[Dict[str, str]]:
-    """
-    Try online LLM APIs first when configured (Gemini / HuggingFace), then local Ollama.
-    Never exposes API keys. Enforces timeouts & refusal filtering.
-    """
-    # 1. Google Gemini API (Fast online LLM when GEMINI_API_KEY is set)
-    if GEMINI_API_KEY:
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
-            history_text = "\n".join(f"{turn.role}: {turn.content}" for turn in history[-10:])
-            full_prompt = f"{system_prompt}\n\nConversation history:\n{history_text}\n\n{user_prompt}"
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                response = await client.post(
-                    url,
-                    headers={"x-goog-api-key": GEMINI_API_KEY},
-                    json={"contents": [{"parts": [{"text": full_prompt}]}]},
-                )
-            if response.status_code == 200:
-                parts = response.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                answer = "\n".join(part.get("text", "") for part in parts if part.get("text")).strip()
-                if answer and not _is_refusal(answer):
-                    return {"content": answer, "source": "gemini", "model": GEMINI_MODEL}
-        except Exception:
-            pass
-
-    # 2. Local Ollama Engine (when reachable)
-    target_ollama = preferred_model or OLLAMA_MODEL
-    try:
-        async with httpx.AsyncClient(timeout=35.0) as client:
-            res = await client.post(
-                f"{OLLAMA_BASE_URL}/api/chat",
-                json={
-                    "model": target_ollama,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        *[turn.model_dump() for turn in history[-10:]],
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    "stream": False,
-                    "options": {"temperature": 0.3, "top_p": 0.9},
-                },
-            )
-        if res.status_code == 200:
-            content = res.json().get("message", {}).get("content", "").strip()
-            if content and not _is_refusal(content):
-                return {"content": content, "source": "ollama", "model": target_ollama}
-    except Exception:
-        pass
-
-    # 3. Hugging Face Inference API (when HF_TOKEN is set)
-    if HF_TOKEN:
-        try:
-            hf_model = "Qwen/Qwen2.5-7B-Instruct"
-            url = f"https://api-inference.huggingface.co/models/{hf_model}/v1/chat/completions"
-            payload_data = {
-                "model": hf_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    *[turn.model_dump() for turn in history[-10:]],
-                    {"role": "user", "content": user_prompt},
-                ],
-                "max_tokens": 750,
-                "temperature": 0.25,
-            }
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                response = await client.post(url, headers=get_hf_headers(), json=payload_data)
-            if response.status_code == 200:
-                answer = response.json()["choices"][0]["message"]["content"].strip()
-                if answer and not _is_refusal(answer):
-                    return {"content": answer, "source": "huggingface", "model": hf_model}
-        except Exception:
-            pass
-
-    return None
+def _resolve_requested_language(query: str, requested_language: str) -> str:
+    raw = (requested_language or "auto").strip()
+    if raw and raw.lower() != "auto":
+        return raw
+    return detect_language(query, "auto")
 
 
-def _default_helpful_fallback(query: str, language: str, weather_info: Optional[Dict[str, Any]]) -> str:
-    if weather_info and any(w in query.lower() for w in ["weather", "rain", "temp", "मौसम", "हवामान", "पाऊस"]):
-        temp = weather_info.get("temp") or weather_info.get("temperature") or "N/A"
-        cond = weather_info.get("condition") or "Clear/Moderate"
-        rain = weather_info.get("rainProb") or 0
-        if language == "Marathi":
-            return (
-                f"🌦️ **सद्य हवामान व शेती सल्ला**\n"
-                f"- **तापमान**: {temp}°C | **स्थिती**: {cond} | **पावसाची शक्यता**: {rain}%\n"
-                f"- फवारणी शांत वाऱ्यात आणि पुढील ४–६ तास पाऊस नसतानाच करा."
-            )
-        if language == "Hindi":
-            return (
-                f"🌦️ **मौजूदा मौसम और खेती सलाह**\n"
-                f"- **तापमान**: {temp}°C | **स्थिति**: {cond} | **बारिश की संभावना**: {rain}%\n"
-                f"- छिड़काव शांत हवा में करें जब अगले 4–6 घंटे बारिश की संभावना न हो।"
-            )
-        return (
-            f"🌦️ **Weather & Field Advisory**\n"
-            f"- **Temperature**: {temp}°C | **Condition**: {cond} | **Rain Probability**: {rain}%\n"
-            f"- Plan spraying only during calm morning/evening hours when no rain is expected for the next 4–6 hours."
-        )
-
-    if language == "Marathi":
-        return (
-            "नमस्ते! मी **AgroTech AI कृषी तज्ज्ञ** आहे. आपल्या शेतीशी संबंधित प्रश्न अधिक नेमकेपणाने समजावून सांगू शकता का "
-            "(उदा. पिकाचे नाव, जमिनीचा प्रकार, हंगाम किंवा समस्या)?\n\n"
-            "मी आपल्याला मदत करू शकतो:\n"
-            "- ५५ पिकांची संपूर्ण लागवड, वाण, खत व पाणी व्यवस्थापन\n"
-            "- कीड-रोग ओळख (फोटो अपलोड करून सुद्धा!) आणि सुरक्षित IPM उपाय\n"
-            "- ताजे बाजारभाव (कांदा, टोमॅटो, सोयाबीन, कापूस इ.) आणि विक्री सल्ला\n"
-            "- **तुलना इंजिन**: युरिया vs डीएपी, ठिबक vs तुषार सिंचन, सेंद्रिय vs रासायनिक शेती\n"
-            "- सरकारी योजना (PM-KISAN, नमो शेतकरी, PMFBY पीक विमा, KCC, PMKSY)"
-        )
-    if language == "Hindi":
-        return (
-            "नमस्ते! मैं **AgroTech AI कृषि सहायक** हूं। सटीक सलाह देने के लिए कृपया फसल का नाम, मिट्टी का प्रकार या अपनी समस्या थोड़ा विस्तार से बताएं।\n\n"
-            "मैं इन विषयों में आपकी मदद कर सकता हूं:\n"
-            "- 55 प्रमुख फसलों की बुवाई, किस्में, खाद और सिंचाई मार्गदर्शन\n"
-            "- फसल रोग व कीट पहचान (आप पत्तियों की फोटो भी यहीं अपलोड कर सकते हैं!) और सुरक्षित नियंत्रण\n"
-            "- मंडी भाव संदर्भ व बिक्री रणनीति (प्याज, टमाटर, गेहूं, सोयाबीन, कपास आदि)\n"
-            "- **तुलना इंजन**: यूरिया बनाम डीएपी, टपक बनाम फव्वारा सिंचाई, जैविक बनाम रासायनिक खेती\n"
-            "- सरकारी योजनाएं (PM-KISAN, फसल बीमा PMFBY, KCC, PMKSY)"
-        )
-    return (
-        "Namaste! I am your **AgroTech AI Agricultural Super Assistant**. Could you share a bit more detail (such as the crop name, soil type, season, or symptom) so I can give you exact, verified guidance?\n\n"
-        "I can assist you with:\n"
-        "- **All 55 Indian Crops**: Cultivation, sowing windows, varieties, fertilizers, and irrigation schedules\n"
-        "- **Market Prices & Selling Strategy**: Onion, Tomato, Wheat, Soybean, Fruits, Spices (live Agmarknet / APMC benchmarks)\n"
-        "- **Smart Comparisons**: Ask *'Compare Urea vs DAP vs NPK'*, *'Drip vs Sprinkler'*, or compare any 2–4 crops\n"
-        "- **Pest & Disease Screening**: Upload a leaf photo directly here or describe symptoms\n"
-        "- **Govt Schemes & Credit**: PM-KISAN, PMFBY, KCC, PMKSY, PM-KUSUM, SMAM"
-    )
-
-
-async def _generate_chat_response(payload: ChatMessage) -> Dict[str, Any]:
-    """Core orchestrator used by both /api/chat and /api/chat/stream."""
+async def _prepare_chat_context(payload: ChatMessage) -> Dict[str, Any]:
+    """Build verified RAG/market/crop/attachment context cleanly before calling AI providers."""
     query = payload.message.strip()
-    resolved_lang = detect_language(query, payload.language)
+    resolved_lang = _resolve_requested_language(query, payload.language)
 
-    # 1. Dynamic Comparison Engine (highest accuracy & structured UI table)
-    # Build quick lookup bridging live/benchmark prices
+    # Check comparison query context (does NOT bypass LLM when a comparison can be rendered inline)
     comp_res = run_comparison_engine(
         query=query,
         farmer=payload.farmer,
-        language=resolved_lang,
+        language=resolved_lang if resolved_lang in ("English", "Hindi", "Marathi") else "English",
         market_lookup_fn=_sync_market_lookup,
     )
-    if comp_res:
-        return {
-            "type": "comparison",
-            "content": comp_res["reply"],
-            "comparison": comp_res["comparison"],
-            "language": comp_res["language"],
-            "sources": comp_res["sources"],
-            "suggestions": comp_res["suggestions"],
-            "source": "agrotech-comparison-engine",
-            "model": "smart-comparator-v2",
-        }
 
-    # 2. Retrieve Verified RAG Knowledge across 55 crops & 16 farming topics
     rag = retrieve_rag_context(
         query=query,
         farmer=payload.farmer,
-        language=resolved_lang,
+        language=resolved_lang if resolved_lang in ("English", "Hindi", "Marathi") else "English",
         market_lookup_fn=_sync_market_lookup,
     )
 
-    # Optional Live Agmarknet enrichment if this is a market price query
     if rag["is_price_query"] and rag["matched_crops"]:
         first_crop = rag["matched_crops"][0]
         live_price = await _enrich_live_market(first_crop.get("name", ""), payload.farmer)
         if live_price and live_price.get("live"):
             rag["market_results"][first_crop.get("name", "")] = live_price
-            # Re-run synthesized answer with live price!
-            from services.agri_rag import _format_market_answer
-            rag["synthesized_answer"] = _format_market_answer(
-                first_crop.get("name", ""), live_price, first_crop, resolved_lang
-            )
             rag["sources"].insert(0, f"Agmarknet Live ({live_price['mandi']})")
 
-    # Return verified market price answers directly so LLMs never hallucinate or refuse live prices
-    if rag["is_price_query"] and rag["synthesized_answer"]:
-        is_live = any(v.get("live") for v in rag["market_results"].values())
-        return {
-            "type": "market",
-            "content": rag["synthesized_answer"],
-            "language": resolved_lang,
-            "sources": rag["sources"],
-            "suggestions": rag["suggestions"],
-            "source": "agmarknet-live" if is_live else "agrotech-market-engine",
-            "model": "verified-market-rag",
-        }
-
-    # 3. Connect Personalized Crop Recommender Module when asked "which crop should I grow?"
     rec_context = ""
     if _needs_crop_recommendation(query):
         rec_data = await _run_crop_recommender_hook(query, payload.farmer, payload.weather)
         if rec_data and rec_data.get("recommended_crops"):
             top3 = rec_data["recommended_crops"][:3]
             lines = [
-                f"- **{c['crop_name']}** (Score: {c.get('recommendation_score', 'N/A')}): {c.get('reason', '')} | Water: {c.get('water_requirement', '')}"
+                f"- {c['crop_name']} (Score: {c.get('recommendation_score', 'N/A')}): {c.get('reason', '')} | Water: {c.get('water_requirement', '')}"
                 for c in top3
             ]
-            rec_context = "AgroTech Crop Recommendation Module Output:\n" + "\n".join(lines)
+            rec_context = "AgroTech Crop Recommendation Output:\n" + "\n".join(lines)
             rag["sources"].append("AgroTech Crop Recommendation Engine")
-            season_lbl = (rec_data.get("location_analysis", {}).get("season") or "").strip()
-            season_tag = f" ({season_lbl})" if season_lbl and season_lbl.lower() != "not provided" else ""
-            header = (
-                f"🌾 **तुमच्या शेतासाठी शिफारस केलेली पिके{season_tag}**" if resolved_lang == "Marathi"
-                else f"🌾 **आपके खेत के लिए अनुशंसित फसलें{season_tag}**" if resolved_lang == "Hindi"
-                else f"🌾 **Personalized Crop Recommendations for Your Field{season_tag}**"
-            )
-            rag["synthesized_answer"] = header + "\n\n" + "\n".join(lines) + (
-                "\n\n💡 *Based on your district/soil/season cues. Confirm local seed variety & sowing window with your district KVK.*"
-            )
 
-    # 4. Prepare Grounded System Prompt for LLM Synthesis (when online/local LLM available)
     weather_txt = _weather_block(payload.weather)
     farmer_txt = _farmer_context(payload.farmer)
-    context_bundle = "\n\n".join(p for p in [rag["context_text"], rec_context, weather_txt, farmer_txt] if p)
+
+    doc_blocks: List[str] = []
+    image_attachments: List[Dict[str, Any]] = []
+    attachment_summaries: List[Dict[str, Any]] = []
+    for att in payload.attachments:
+        attachment_summaries.append(
+            {
+                "kind": att.kind,
+                "filename": att.filename,
+                "mime_type": att.mime_type,
+                "size_bytes": att.size_bytes,
+            }
+        )
+        if att.kind == "image" and att.base64:
+            image_attachments.append({"mime_type": att.mime_type, "base64": att.base64, "filename": att.filename})
+        elif att.kind == "document" and att.extracted_text:
+            doc_blocks.append(f"[Attached Document: {att.filename}]\n{att.extracted_text[:8000]}")
+
+    context_parts = [rag["context_text"], rec_context, weather_txt, farmer_txt, *doc_blocks]
+    context_bundle = "\n\n".join(p for p in context_parts if p)
 
     lang_instruction = {
-        "English": "English (simple, practical Indian farmer wording)",
-        "Hindi": "Hindi (सरल, स्पष्ट देवनागरी हिंदी भाषा में)",
+        "English": "English (clear, practical, natural wording)",
+        "Hindi": "Hindi (सरल, स्पष्ट देवनागरी हिंदी में)",
         "Marathi": "Marathi (सोप्या, स्पष्ट मराठी भाषेत)",
-    }.get(resolved_lang, "English")
+    }.get(resolved_lang, f"{resolved_lang} (clear, natural, accurate language)")
 
     system_prompt = (
-        "You are AgroTech AI, an expert Indian Agricultural Assistant backed by ICAR, KVK, and government extension knowledge.\n"
-        f"CRITICAL RULES:\n"
-        f"1. ALWAYS respond strictly in {lang_instruction}.\n"
-        "2. Ground every factual claim (prices, nutrients, seasons, schemes, diseases) in the VERIFIED CONTEXT provided below.\n"
-        "3. NEVER invent live market prices, chemical brand dosages not in context, or non-existent government schemes.\n"
-        "4. For chemical pesticide or fungicide advice, include safety precautions (protective gear, label dose, Pre-Harvest Interval) and advise local KVK/agri-officer confirmation.\n"
-        "5. Never say 'I am an AI and cannot access real-time data'. If specific local data is missing, say clearly what to check (Soil Health Card, e-NAM, or local KVK) and ask helpful clarifying questions.\n"
-        "6. Use practical Indian farm units (acre, hectare, quintal, kg, litre, ₹).\n\n"
-        f"=== VERIFIED AGRICULTURAL CONTEXT ===\n{context_bundle or 'Use standard verified Indian agronomic best practices.'}"
+        "You are AgroTech AI, an intelligent, helpful agricultural and general farming assistant for Indian farmers.\n"
+        f"RESPONSE LANGUAGE: Always answer strictly in {lang_instruction}.\n"
+        "GUIDELINES:\n"
+        "1. Give clear, comprehensive, well-structured answers using clean Markdown (headings, bullet points, numbered steps, and Markdown tables when comparing options).\n"
+        "2. Use the VERIFIED AGROTECH CONTEXT below whenever relevant (ICAR practices, mandi benchmarks, crop catalog, weather, soil, government schemes, attached documents/images).\n"
+        "3. Answer general questions, follow-up questions, coding/calculation questions, and non-catalog farming questions directly using your knowledge and conversation history.\n"
+        "4. Never fabricate live market prices, chemical dosages not verified, or non-existent government schemes. Distinguish APMC/MSP reference prices from live daily mandi quotes when advising on prices.\n"
+        "5. For chemical pesticide or fungicide advice, include safety precautions (PPE, label dose, Pre-Harvest Interval) and suggest local KVK verification.\n"
+        "6. Maintain full conversation context across follow-up turns."
+        + (f"\n\n=== VERIFIED AGROTECH CONTEXT ===\n{context_bundle}" if context_bundle else "")
     )
-    user_prompt = f"Farmer question ({resolved_lang}): {query}"
 
-    # Use LLM to synthesize natural conversational/contextual guidance if history exists or question is open-ended
-    llm_out = await _call_llms(system_prompt, user_prompt, payload.history, preferred_model=payload.model)
-    if llm_out:
-        return {
-            "type": "text",
-            "content": llm_out["content"],
-            "language": resolved_lang,
-            "sources": rag["sources"],
-            "suggestions": rag["suggestions"],
-            "source": llm_out["source"],
-            "model": llm_out["model"],
-        }
-
-    # 5. Deterministic Grounded Synthesis (fast, verified, zero failure)
-    final_text = rag["synthesized_answer"] or _default_helpful_fallback(query, resolved_lang, payload.weather)
+    history_dicts = [{"role": t.role, "content": t.content} for t in payload.history]
     return {
-        "type": "text",
-        "content": final_text,
-        "language": resolved_lang,
-        "sources": rag["sources"],
-        "suggestions": rag["suggestions"],
-        "source": "agrotech-rag-engine",
-        "model": "verified-agri-knowledge",
+        "query": query,
+        "resolved_lang": resolved_lang,
+        "system_prompt": system_prompt,
+        "user_prompt": query,
+        "history": history_dicts,
+        "rag": rag,
+        "comp_res": comp_res,
+        "image_attachments": image_attachments,
+        "attachment_summaries": attachment_summaries,
     }
+
+
+def _extract_pdf_text(raw_bytes: bytes) -> str:
+    """Lightweight pure-Python PDF text extraction (literal strings & FlateDecode streams)."""
+    chunks: List[str] = []
+
+    def _collect_literals(blob: bytes) -> None:
+        text = blob.decode("latin-1", errors="ignore")
+        for match in re.findall(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[(.*?)\]\s*TJ", text, re.S):
+            candidate = match[0] or match[1]
+            if match[1]:
+                candidate = " ".join(re.findall(r"\(([^()]*)\)", match[1]))
+            candidate = candidate.replace(r"\(", "(").replace(r"\)", ")").replace(r"\n", "\n")
+            if candidate.strip():
+                chunks.append(candidate)
+
+    for stream_match in re.finditer(rb"stream[\r\n]+(.*?)[\r\n]+endstream", raw_bytes, re.S):
+        stream_data = stream_match.group(1)
+        try:
+            decompressed = zlib.decompress(stream_data)
+            _collect_literals(decompressed)
+        except Exception:
+            _collect_literals(stream_data)
+
+    extracted = " ".join(" ".join(chunks).split())
+    return extracted[:15000]
 
 
 @router.get("/status")
 async def chat_engine_status():
-    """Check availability of Gemini, Ollama, HuggingFace, RAG & Comparison engines."""
-    ollama_online = False
-    ollama_models: List[str] = []
-    try:
-        async with httpx.AsyncClient(timeout=2.5) as client:
-            res = await client.get(f"{OLLAMA_BASE_URL}/api/tags")
-            if res.status_code == 200:
-                ollama_online = True
-                ollama_models = [m.get("name") for m in res.json().get("models", []) if m.get("name")]
-    except Exception:
-        ollama_online = False
-
-    active = (
-        "gemini" if GEMINI_API_KEY else
-        ("ollama" if ollama_online else ("huggingface" if HF_TOKEN else "agrotech_rag_engine"))
-    )
+    """Report configured cloud AI models (Gemini/OpenAI/Hugging Face), RAG, Comparison & Image Search status."""
+    engine = get_ai_engine_status()
+    img_status = get_image_provider_status()
     return {
-        "ollama": {"available": ollama_online, "url": OLLAMA_BASE_URL, "default_model": OLLAMA_MODEL, "models": ollama_models},
-        "gemini": {"configured": bool(GEMINI_API_KEY), "model": GEMINI_MODEL if GEMINI_API_KEY else None},
-        "huggingface": {"configured": bool(HF_TOKEN)},
+        **engine,
         "rag": {"crops_indexed": len(CROP_CATALOG), "topics_indexed": len(AGRI_KNOWLEDGE_TOPICS)},
         "comparison_engine": {"available": True},
-        "image_diagnosis": {"available": True},
-        "active_primary_llm": active,
+        "image_search": img_status,
     }
+
+
+@router.post("/attachments")
+async def upload_chat_attachment(file: UploadFile = File(...)):
+    """Validate and process an image or document uploaded via the ChatGPT-style + menu."""
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=413, detail="Attachment must be 10 MB or smaller.")
+
+    filename = Path(file.filename or "attachment").name[:180]
+    ext = Path(filename).suffix.lower()
+    ctype = (file.content_type or "").lower().split(";")[0].strip()
+
+    if ctype in ALLOWED_IMAGE_TYPES or ext in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
+        try:
+            with Image.open(io.BytesIO(raw)) as img:
+                img.verify()
+            with Image.open(io.BytesIO(raw)) as img:
+                rgb = img.convert("RGB")
+                rgb.thumbnail((1280, 1280))
+                out = io.BytesIO()
+                rgb.save(out, format="JPEG", quality=86, optimize=True)
+                encoded = base64.b64encode(out.getvalue()).decode("ascii")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid or corrupted image file. Use JPEG, PNG, or WebP.") from exc
+
+        return {
+            "id": f"att_{uuid.uuid4().hex[:12]}",
+            "kind": "image",
+            "filename": filename,
+            "mime_type": "image/jpeg",
+            "size_bytes": len(raw),
+            "base64": encoded,
+        }
+
+    if ext in ALLOWED_DOC_EXTENSIONS or ctype.startswith("text/") or ctype in {"application/pdf", "application/json"}:
+        if ext == ".pdf" or ctype == "application/pdf":
+            if not raw.startswith(b"%PDF"):
+                raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF document.")
+            extracted = _extract_pdf_text(raw)
+            if not extracted:
+                extracted = "[Scanned or binary PDF attached; no embedded selectable text found.]"
+            mime = "application/pdf"
+        else:
+            if b"\x00" in raw[:2048]:
+                raise HTTPException(status_code=400, detail="Binary files are not supported as text documents.")
+            extracted = raw.decode("utf-8", errors="replace").strip()[:15000]
+            mime = ctype or "text/plain"
+
+        return {
+            "id": f"att_{uuid.uuid4().hex[:12]}",
+            "kind": "document",
+            "filename": filename,
+            "mime_type": mime,
+            "size_bytes": len(raw),
+            "extracted_text": extracted,
+            "preview": extracted[:220],
+        }
+
+    raise HTTPException(
+        status_code=400,
+        detail="Unsupported file type. Upload images (JPEG, PNG, WebP) or documents (PDF, TXT, CSV, MD, JSON).",
+    )
+
+
+@router.get("/conversations")
+def api_list_conversations(
+    q: str = Query(default="", max_length=120),
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
+):
+    owner_key = resolve_chat_owner_key(authorization, x_chat_client_id, resolve_auth_token)
+    return {"conversations": list_conversations(DATA_DIR, owner_key, q)}
+
+
+@router.post("/conversations", status_code=201)
+def api_create_conversation(
+    req: ConversationCreateRequest,
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
+):
+    owner_key = resolve_chat_owner_key(authorization, x_chat_client_id, resolve_auth_token)
+    return create_conversation(
+        DATA_DIR,
+        owner_key,
+        title=req.title or "New Chat",
+        model=req.model,
+        language=req.language or "auto",
+    )
+
+
+@router.get("/conversations/{conv_id}")
+def api_get_conversation(
+    conv_id: str,
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
+):
+    owner_key = resolve_chat_owner_key(authorization, x_chat_client_id, resolve_auth_token)
+    return get_conversation(DATA_DIR, owner_key, conv_id)
+
+
+@router.patch("/conversations/{conv_id}")
+def api_rename_conversation(
+    conv_id: str,
+    req: ConversationRenameRequest,
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
+):
+    owner_key = resolve_chat_owner_key(authorization, x_chat_client_id, resolve_auth_token)
+    return rename_conversation(DATA_DIR, owner_key, conv_id, req.title)
+
+
+@router.delete("/conversations/{conv_id}")
+def api_delete_conversation(
+    conv_id: str,
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
+):
+    owner_key = resolve_chat_owner_key(authorization, x_chat_client_id, resolve_auth_token)
+    return delete_conversation(DATA_DIR, owner_key, conv_id)
+
+
+@router.delete("/conversations")
+def api_clear_conversations(
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
+):
+    owner_key = resolve_chat_owner_key(authorization, x_chat_client_id, resolve_auth_token)
+    return clear_conversations(DATA_DIR, owner_key)
+
+
+@router.post("/conversations/{conv_id}/feedback")
+def api_message_feedback(
+    conv_id: str,
+    req: FeedbackRequest,
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
+):
+    owner_key = resolve_chat_owner_key(authorization, x_chat_client_id, resolve_auth_token)
+    return set_message_feedback(DATA_DIR, owner_key, conv_id, req.message_id, req.rating)
+
+
+def _persist_if_scoped(
+    owner_key: Optional[str],
+    payload: ChatMessage,
+    assistant_payload: Dict[str, Any],
+    attachment_summaries: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    if not owner_key:
+        return assistant_payload
+    user_msg = {
+        "id": f"msg_u_{uuid.uuid4().hex[:10]}",
+        "role": "user",
+        "content": payload.message.strip(),
+        "attachments": attachment_summaries,
+        "created_at": time.time(),
+    }
+    assistant_msg = {
+        "id": assistant_payload["message_id"],
+        "role": "assistant",
+        "content": assistant_payload["content"],
+        "type": assistant_payload.get("type", "text"),
+        "source": assistant_payload.get("source"),
+        "model": assistant_payload.get("model"),
+        "model_id": assistant_payload.get("model_id"),
+        "comparison": assistant_payload.get("comparison"),
+        "sources": assistant_payload.get("sources") or [],
+        "suggestions": assistant_payload.get("suggestions") or [],
+        "images": assistant_payload.get("images") or [],
+        "feedback": "none",
+        "created_at": time.time(),
+    }
+    thread_summary = save_exchange_to_conversation(
+        DATA_DIR,
+        owner_key,
+        payload.conversation_id,
+        user_msg=user_msg,
+        assistant_msg=assistant_msg,
+        model=assistant_payload.get("model_id") or payload.model,
+        language=assistant_payload.get("language") or payload.language,
+        replace_last_assistant=payload.regenerate,
+    )
+    assistant_payload["conversation_id"] = thread_summary["id"]
+    assistant_payload["conversation_title"] = thread_summary["title"]
+    return assistant_payload
+
+
+def _try_optional_owner_key(authorization: Optional[str], x_chat_client_id: Optional[str]) -> Optional[str]:
+    if (authorization and authorization.strip()) or (x_chat_client_id and x_chat_client_id.strip()):
+        return resolve_chat_owner_key(authorization, x_chat_client_id, resolve_auth_token)
+    return None
 
 
 @router.post("")
-async def chat_endpoint(payload: ChatMessage):
-    """Main multilingual AI Agricultural Super Assistant endpoint."""
-    return await _generate_chat_response(payload)
+async def chat_endpoint(
+    payload: ChatMessage,
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
+):
+    """Non-streaming AI chat endpoint powered by configured cloud AI providers (no fake AI fallbacks)."""
+    owner_key = _try_optional_owner_key(authorization, x_chat_client_id)
+    ctx = await _prepare_chat_context(payload)
+    rag = ctx["rag"]
+    comp_res = ctx["comp_res"]
+
+    try:
+        llm_out, images = await asyncio.gather(
+            generate_ai_completion(
+                system_prompt=ctx["system_prompt"],
+                user_prompt=ctx["user_prompt"],
+                history=ctx["history"],
+                requested_model=payload.model,
+                image_attachments=ctx["image_attachments"],
+            ),
+            search_relevant_images(ctx["query"], rag["matched_crops"]),
+        )
+    except AIProviderError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "provider": exc.provider, "message": exc.message},
+        ) from exc
+
+    msg_id = f"msg_a_{uuid.uuid4().hex[:10]}"
+    result = {
+        "message_id": msg_id,
+        "type": "comparison" if comp_res else ("market" if rag["is_price_query"] else "text"),
+        "content": llm_out["content"],
+        "comparison": comp_res["comparison"] if comp_res else None,
+        "language": ctx["resolved_lang"],
+        "sources": comp_res["sources"] if comp_res else rag["sources"],
+        "suggestions": comp_res["suggestions"] if comp_res else rag["suggestions"],
+        "images": images,
+        "source": llm_out["source"],
+        "model": llm_out["model"],
+        "model_id": llm_out["model_id"],
+    }
+    return _persist_if_scoped(owner_key, payload, result, ctx["attachment_summaries"])
 
 
 @router.post("/stream")
-async def chat_stream_endpoint(payload: ChatMessage):
-    """
-    Server-Sent Events (SSE) progressive streaming endpoint for responsive chat UX.
-    Emits `data: {"delta": ...}` chunks followed by `data: {"done": true, "payload": ...}`.
-    """
-    async def event_generator():
-        try:
-            result = await _generate_chat_response(payload)
-            content = result.get("content", "")
-            # Stream in natural word/sentence chunks for smooth typing UX
-            tokens = re.findall(r"\S+\s*", content)
-            batch_size = 5
-            for idx in range(0, len(tokens), batch_size):
-                chunk = "".join(tokens[idx : idx + batch_size])
-                yield f"data: {json.dumps({'delta': chunk}, ensure_ascii=False)}\n\n"
-                await asyncio.sleep(0.018)
-            yield f"data: {json.dumps({'done': True, 'payload': result}, ensure_ascii=False)}\n\n"
-        except Exception as err:
-            err_msg = f"Sorry, I encountered a temporary error while processing that request ({type(err).__name__}). Please try again."
-            yield f"data: {json.dumps({'done': True, 'payload': {'type': 'text', 'content': err_msg, 'source': 'fallback', 'model': 'error-guard', 'sources': [], 'suggestions': []}}, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
-
-
-@router.post("/analyze-image")
-async def chat_analyze_image(
-    file: UploadFile = File(...),
-    crop: Optional[str] = Form(""),
-    language: Optional[str] = Form("English"),
-    question: Optional[str] = Form(""),
+async def chat_stream_endpoint(
+    payload: ChatMessage,
+    authorization: Optional[str] = Header(default=None),
+    x_chat_client_id: Optional[str] = Header(default=None, alias="X-Chat-Client-Id"),
 ):
     """
-    Analyze an attached plant leaf photo using AgroTech AI's Disease Detection module
-    and return a structured, farmer-friendly multilingual chat response.
+    True token-by-token Server-Sent Events (SSE) endpoint backed by configured cloud AI providers.
+    Returns structured `error` payloads on failure rather than faking AI responses.
     """
-    resolved_lang = detect_language(question or "", language or "auto")
-    try:
-        diagnosis = await analyze_leaf(file=file, crop=crop or "", language=resolved_lang)
-    except HTTPException as exc:
-        raise exc
-    except Exception as err:
-        raise HTTPException(status_code=500, detail=f"Image analysis failed: {err}")
+    owner_key = _try_optional_owner_key(authorization, x_chat_client_id)
+    ctx = await _prepare_chat_context(payload)
+    rag = ctx["rag"]
+    comp_res = ctx["comp_res"]
 
-    found = bool(diagnosis.get("found"))
-    if found:
-        d_name = diagnosis.get("disease", "Detected Issue")
-        crop_name = diagnosis.get("crop", crop or "Crop")
-        conf = diagnosis.get("confidence", "N/A")
-        symptoms = diagnosis.get("symptoms", [])
-        treat = diagnosis.get("treatment", {}) or {}
-        if resolved_lang == "Marathi":
-            content = (
-                f"🔬 **पानाच्या फोटोचे विश्लेषण ({crop_name})**\n"
-                f"- **संभाव्य समस्या**: {d_name} (अंदाज: {conf}%)\n"
-                f"- **दिसणारी लक्षणे**: {', '.join(symptoms[:3]) or 'पानांवर ठिपके किंवा रंग बदल'}\n"
-                f"- **जैविक / प्रतिबंधात्मक उपाय**: {treat.get('organic', 'रोगट पाने काढून टाका व निंबोळी अर्काचा वापर करा.')}\n"
-                f"- **महत्त्वाची सुरक्षितता सूचना**: {treat.get('chemical', 'रासायनिक फवारणीपूर्वी जवळच्या KVK कृषी अधिकाऱ्याकडून खात्री करा.')}"
-            )
-        elif resolved_lang == "Hindi":
-            content = (
-                f"🔬 **पत्ती फोटो जांच परिणाम ({crop_name})**\n"
-                f"- **संभावित रोग/कीट**: {d_name} (विश्वास स्तर: {conf}%)\n"
-                f"- **प्रमुख लक्षण**: {', '.join(symptoms[:3]) or 'पत्तियों पर धब्बे या रंग परिवर्तन'}\n"
-                f"- **जैविक व रोकथाम उपाय**: {treat.get('organic', 'प्रभावित पत्तियां हटाएं और नीम तेल/जैविक उपाय अपनाएं।')}\n"
-                f"- **सुरक्षा निर्देश**: {treat.get('chemical', 'किसी भी रासायनिक स्प्रे से पहले नजदीकी KVK से पुष्टि जरूर करें।')}"
-            )
-        else:
-            content = (
-                f"🔬 **Leaf Photo Screening Result ({crop_name})**\n"
-                f"- **Suspected Condition**: **{d_name}** (Model confidence: {conf}%)\n"
-                f"- **Observed / Catalog Symptoms**: {'; '.join(symptoms[:3]) or 'Foliar lesions/discoloration'}\n"
-                f"- **Organic / Cultural Care**: {treat.get('organic', 'Remove severely affected leaves, improve airflow, and follow IPM hygiene.')}\n"
-                f"- **Prevention**: {treat.get('prevention', 'Use certified seed, avoid overhead evening watering, and monitor nearby plants.')}\n"
-                f"- **Chemical Safety Note**: {treat.get('chemical', 'Confirm diagnosis with local KVK before spraying any registered product.')}"
-            )
-    else:
-        guidance = diagnosis.get("guidance") or [
-            "Upload a sharp, close-up photo of the affected leaf in good natural daylight.",
-            "Mention the crop name, plant age, and whether spots are on older or new leaves.",
-        ]
-        content = (
-            f"📷 **Photo Screening Needs Clarification**\n"
-            f"- {diagnosis.get('message', 'The photo could not be matched confidently to a single disease.')}\n"
-            f"- **Explanation**: {diagnosis.get('explanation', 'Clearer focus or crop details needed.')}\n\n"
-            "**Next Steps:**\n" + "\n".join(f"- {g}" for g in guidance)
-        )
+    async def event_generator():
+        image_task = asyncio.create_task(search_relevant_images(ctx["query"], rag["matched_crops"]))
+        chunks: List[str] = []
+        meta = {"provider": "", "model": "", "model_id": ""}
+        try:
+            async for evt in stream_ai_completion(
+                system_prompt=ctx["system_prompt"],
+                user_prompt=ctx["user_prompt"],
+                history=ctx["history"],
+                requested_model=payload.model,
+                image_attachments=ctx["image_attachments"],
+            ):
+                delta = evt["delta"]
+                chunks.append(delta)
+                meta["provider"] = evt["provider"]
+                meta["model"] = evt["model"]
+                meta["model_id"] = evt["model_id"]
+                yield f"data: {json.dumps({'delta': delta, 'provider': evt['provider'], 'model': evt['model'], 'model_id': evt['model_id']}, ensure_ascii=False)}\n\n"
 
-    return {
-        "type": "disease_analysis",
-        "content": content,
-        "diagnosis": diagnosis,
-        "language": resolved_lang,
-        "sources": [diagnosis.get("detectedVia", "AgroTech Vision Disease Screening Module")],
-        "suggestions": [
-            f"How to prevent {diagnosis.get('disease', 'this disease')} next season?",
-            "Compare Organic IPM vs Chemical sprays",
-        ],
-        "source": "disease-vision-module",
-        "model": diagnosis.get("detectedVia", "plant-disease-detector"),
-    }
+            full_text = "".join(chunks).strip()
+            images = await image_task
+            msg_id = f"msg_a_{uuid.uuid4().hex[:10]}"
+            result = {
+                "message_id": msg_id,
+                "type": "comparison" if comp_res else ("market" if rag["is_price_query"] else "text"),
+                "content": full_text,
+                "comparison": comp_res["comparison"] if comp_res else None,
+                "language": ctx["resolved_lang"],
+                "sources": comp_res["sources"] if comp_res else rag["sources"],
+                "suggestions": comp_res["suggestions"] if comp_res else rag["suggestions"],
+                "images": images,
+                "source": meta["provider"],
+                "model": meta["model"],
+                "model_id": meta["model_id"],
+            }
+            persisted = _persist_if_scoped(owner_key, payload, result, ctx["attachment_summaries"])
+            yield f"data: {json.dumps({'done': True, 'payload': persisted}, ensure_ascii=False)}\n\n"
+        except AIProviderError as exc:
+            image_task.cancel()
+            yield f"data: {json.dumps({'error': {'code': exc.code, 'status': exc.status_code, 'provider': exc.provider, 'message': exc.message}}, ensure_ascii=False)}\n\n"
+        except Exception as err:
+            image_task.cancel()
+            yield f"data: {json.dumps({'error': {'code': 'INTERNAL_ERROR', 'status': 500, 'message': f'AI chat encountered an unexpected error ({type(err).__name__}).'}}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

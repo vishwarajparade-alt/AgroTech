@@ -1,13 +1,52 @@
-import apiClient, { API_BASE_URL, mockResponse } from './api.js'
+import apiClient, { API_BASE_URL } from './api.js'
 import { getCurrentWeather, getForecast } from './weatherService.js'
+
+const CLIENT_ID_STORAGE_KEY = 'agrotech_chat_client_id'
+
+export function getChatClientId() {
+  try {
+    let cid = localStorage.getItem(CLIENT_ID_STORAGE_KEY)
+    if (!cid || cid.length < 16) {
+      const rand =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/-/g, '')
+          : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}${Math.random().toString(36).slice(2, 10)}`
+      cid = `guest_${rand}`
+      localStorage.setItem(CLIENT_ID_STORAGE_KEY, cid)
+    }
+    return cid
+  } catch {
+    return 'guest_ephemeral_session_01'
+  }
+}
+
+function getChatHeaders(extra = {}) {
+  return {
+    'X-Chat-Client-Id': getChatClientId(),
+    ...extra,
+  }
+}
+
+export function extractChatErrorMessage(error, fallback = 'Could not reach the AI assistant right now.') {
+  if (!error) return fallback
+  if (error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') {
+    return 'Generation stopped.'
+  }
+  const detail = error?.response?.data?.detail ?? error?.detail
+  if (detail && typeof detail === 'object') {
+    return detail.message || fallback
+  }
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim()
+  }
+  return error?.message || fallback
+}
 
 export async function transcribeVoice(blob, language = 'auto') {
   const form = new FormData()
   const extension = blob.type.includes('mp4') ? 'mp4' : blob.type.includes('ogg') ? 'ogg' : blob.type.includes('wav') ? 'wav' : 'webm'
   form.append('file', blob, `recording.${extension}`)
   form.append('language', language)
-  // Do not set multipart Content-Type manually. Axios adds the required boundary;
-  // a missing boundary causes Brave/Safari recordings to reach FastAPI as no file.
   const response = await apiClient.post('/api/voice/transcribe', form, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 95000,
@@ -20,23 +59,98 @@ export async function getVoiceStatus() {
   return response.data
 }
 
-/**
- * Check backend LLM, RAG, Comparison, and Ollama status
- */
 export async function getChatEngineStatus() {
   try {
-    const res = await apiClient.get('/api/chat/status', { timeout: 4000 })
+    const res = await apiClient.get('/api/chat/status', { timeout: 6000 })
     return res.data
   } catch {
     return {
-      ollama: { available: false, default_model: 'llama3.1:8b', models: [] },
-      gemini: { configured: false },
-      huggingface: { configured: false },
-      rag: { crops_indexed: 55, topics_indexed: 11 },
+      configured: false,
+      active_primary_provider: null,
+      active_default_model: null,
+      providers: {
+        gemini: { configured: false, default_model: 'gemini-2.5-flash' },
+        openai: { configured: false, default_model: 'gpt-4o-mini' },
+        huggingface: { configured: false, default_model: 'Qwen/Qwen2.5-7B-Instruct' },
+      },
+      models: [],
+      available_models: [],
+      image_search: { configured: false, providers: {} },
+      rag: { crops_indexed: 55, topics_indexed: 16 },
       comparison_engine: { available: true },
-      active_primary_llm: 'offline_rule_engine',
+      status_error: true,
     }
   }
+}
+
+export async function listConversations(query = '') {
+  const res = await apiClient.get('/api/chat/conversations', {
+    params: query ? { q: query } : undefined,
+    headers: getChatHeaders(),
+    timeout: 12000,
+  })
+  return res.data?.conversations || []
+}
+
+export async function createConversation({ title = 'New Chat', model = null, language = 'auto' } = {}) {
+  const res = await apiClient.post(
+    '/api/chat/conversations',
+    { title, model, language },
+    { headers: getChatHeaders(), timeout: 12000 }
+  )
+  return res.data
+}
+
+export async function getConversation(conversationId) {
+  const res = await apiClient.get(`/api/chat/conversations/${encodeURIComponent(conversationId)}`, {
+    headers: getChatHeaders(),
+    timeout: 12000,
+  })
+  return res.data
+}
+
+export async function renameConversation(conversationId, title) {
+  const res = await apiClient.patch(
+    `/api/chat/conversations/${encodeURIComponent(conversationId)}`,
+    { title },
+    { headers: getChatHeaders(), timeout: 12000 }
+  )
+  return res.data
+}
+
+export async function deleteConversation(conversationId) {
+  const res = await apiClient.delete(`/api/chat/conversations/${encodeURIComponent(conversationId)}`, {
+    headers: getChatHeaders(),
+    timeout: 12000,
+  })
+  return res.data
+}
+
+export async function clearAllConversations() {
+  const res = await apiClient.delete('/api/chat/conversations', {
+    headers: getChatHeaders(),
+    timeout: 12000,
+  })
+  return res.data
+}
+
+export async function submitMessageFeedback(conversationId, messageId, rating) {
+  const res = await apiClient.post(
+    `/api/chat/conversations/${encodeURIComponent(conversationId)}/feedback`,
+    { message_id: messageId, rating },
+    { headers: getChatHeaders(), timeout: 10000 }
+  )
+  return res.data
+}
+
+export async function uploadChatAttachment(file) {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await apiClient.post('/api/chat/attachments', form, {
+    headers: getChatHeaders({ 'Content-Type': 'multipart/form-data' }),
+    timeout: 45000,
+  })
+  return res.data
 }
 
 function buildFarmerPayload(farmer) {
@@ -71,41 +185,57 @@ async function resolveOptionalWeather(message, farmer) {
 }
 
 /**
- * Upload and analyze a plant leaf image inside the chat stream
+ * Progressive SSE streaming chat endpoint.
+ * Never invents fake AI output: throws structured error if unconfigured or provider fails.
  */
-export async function analyzePlantImageInChat(file, crop = '', language = 'auto', question = '') {
-  const form = new FormData()
-  form.append('file', file)
-  if (crop) form.append('crop', crop)
-  form.append('language', language || 'auto')
-  if (question) form.append('question', question)
+export async function sendMessageStream(
+  message,
+  farmer = null,
+  selectedModel = null,
+  language = 'auto',
+  history = [],
+  onDelta = null,
+  options = {}
+) {
+  const {
+    conversationId = null,
+    attachments = [],
+    regenerate = false,
+    signal = null,
+  } = options || {}
 
-  const response = await apiClient.post('/api/chat/analyze-image', form, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-    timeout: 90000,
-  })
-  return response.data
-}
-
-/**
- * Progressive SSE streaming chat endpoint with graceful fallback to /api/chat
- */
-export async function sendMessageStream(message, farmer = null, selectedModel = null, language = 'auto', history = [], onDelta = null) {
   const weather = await resolveOptionalWeather(message, farmer)
   const bodyPayload = {
     message,
     language: language || farmer?.language || 'auto',
-    history: history.slice(-12),
+    history: history.slice(-16),
     model: selectedModel || undefined,
     farmer: buildFarmerPayload(farmer),
     weather,
+    conversation_id: conversationId || undefined,
+    attachments: attachments.map((att) => ({
+      id: att.id,
+      kind: att.kind,
+      filename: att.filename,
+      mime_type: att.mime_type,
+      size_bytes: att.size_bytes,
+      base64: att.base64 || undefined,
+      extracted_text: att.extracted_text || undefined,
+    })),
+    regenerate: Boolean(regenerate),
   }
 
+  const controller = new AbortController()
+  const onExternalAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  const timer = setTimeout(() => controller.abort(), 55000)
+
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 50000)
     const token = localStorage.getItem('agrotech_token')
-    const headers = { 'Content-Type': 'application/json' }
+    const headers = getChatHeaders({ 'Content-Type': 'application/json' })
     if (token) headers.Authorization = `Bearer ${token}`
 
     const base = API_BASE_URL ? API_BASE_URL.replace(/\/$/, '') : ''
@@ -115,10 +245,16 @@ export async function sendMessageStream(message, farmer = null, selectedModel = 
       body: JSON.stringify(bodyPayload),
       signal: controller.signal,
     })
-    clearTimeout(timer)
 
     if (!res.ok || !res.body) {
-      throw new Error(`Stream unavailable (${res.status})`)
+      let detail = null
+      try {
+        detail = (await res.json())?.detail
+      } catch { /* ignore */ }
+      const err = new Error((typeof detail === 'object' ? detail?.message : detail) || `Chat request failed (HTTP ${res.status})`)
+      err.code = typeof detail === 'object' ? detail?.code : 'HTTP_ERROR'
+      err.status = res.status
+      throw err
     }
 
     const reader = res.body.getReader()
@@ -131,79 +267,76 @@ export async function sendMessageStream(message, farmer = null, selectedModel = 
       const { value, done } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n\n')
-      buffer = lines.pop() || ''
+      const blocks = buffer.split('\n\n')
+      buffer = blocks.pop() || ''
 
-      for (const block of lines) {
+      for (const block of blocks) {
         const line = block.trim()
         if (!line.startsWith('data:')) continue
+        let parsed = null
         try {
-          const parsed = JSON.parse(line.slice(5).trim())
-          if (parsed.delta) {
-            accumulated += parsed.delta
-            if (typeof onDelta === 'function') onDelta(accumulated)
-          } else if (parsed.done && parsed.payload) {
-            finalPayload = parsed.payload
-          }
+          parsed = JSON.parse(line.slice(5).trim())
         } catch {
-          // Ignore malformed chunk and continue reading stream
+          continue
+        }
+        if (parsed.error) {
+          const err = new Error(parsed.error.message || 'AI provider could not answer right now.')
+          err.code = parsed.error.code || 'PROVIDER_ERROR'
+          err.status = parsed.error.status || 502
+          err.provider = parsed.error.provider
+          throw err
+        }
+        if (parsed.delta) {
+          accumulated += parsed.delta
+          if (typeof onDelta === 'function') {
+            onDelta(accumulated, {
+              source: parsed.provider,
+              model: parsed.model,
+              model_id: parsed.model_id,
+            })
+          }
+        } else if (parsed.done && parsed.payload) {
+          finalPayload = parsed.payload
         }
       }
     }
 
     if (finalPayload) return finalPayload
     if (accumulated) {
-      return { type: 'text', content: accumulated, source: 'agrotech-rag-engine', model: selectedModel || 'verified-agri-knowledge' }
+      return { type: 'text', content: accumulated, source: 'ai', model: selectedModel || 'cloud-llm' }
     }
-    throw new Error('Empty stream payload')
-  } catch {
-    return sendMessage(message, farmer, selectedModel, language, history, weather)
+    const emptyErr = new Error('The AI provider ended the stream without returning text.')
+    emptyErr.code = 'EMPTY_STREAM'
+    throw emptyErr
+  } finally {
+    clearTimeout(timer)
+    if (signal) signal.removeEventListener('abort', onExternalAbort)
   }
 }
 
 /**
- * Standard request/response endpoint with local intent fallback if backend unreachable
+ * Standard request/response endpoint used by DiseaseAdvisorChat and synchronous callers.
  */
-export async function sendMessage(message, farmer = null, selectedModel = null, language = null, history = [], preloadedWeather = null) {
-  let weather = preloadedWeather
-  try {
-    if (!weather) {
-      weather = await resolveOptionalWeather(message, farmer)
-    }
-    const res = await apiClient.post('/api/chat', {
+export async function sendMessage(
+  message,
+  farmer = null,
+  selectedModel = null,
+  language = null,
+  history = [],
+  preloadedWeather = null
+) {
+  const weather = preloadedWeather || (await resolveOptionalWeather(message, farmer))
+  const res = await apiClient.post(
+    '/api/chat',
+    {
       message,
       language: language || farmer?.language || 'auto',
-      history: history.slice(-12),
+      history: history.slice(-16),
       model: selectedModel || undefined,
       farmer: buildFarmerPayload(farmer),
       weather,
-    }, { timeout: 50000 })
-    return res.data
-  } catch (error) {
-    console.warn('Backend chat unreachable, utilizing local intent engine:', error)
-    const text = message.toLowerCase()
-    const lang = language && language !== 'auto' ? language : (farmer?.language || 'English')
-    let type = 'text'
-    let content = lang === 'Marathi'
-      ? 'बॅकएंड सर्व्हरशी संपर्क होऊ शकला नाही. कृपया सर्व्हर सुरू असल्याची खात्री करा आणि पुन्हा प्रयत्न करा.'
-      : lang === 'Hindi'
-        ? 'बैकएंड सर्वर से संपर्क नहीं हो पाया। कृपया सर्वर चालू होने की पुष्टि करें और दोबारा प्रयास करें।'
-        : 'I could not reach the AgroTech backend right now. Please verify the backend server is running and try again.'
-
-    if (/weather|rain|forecast|climate|हवामान|पाऊस|मौसम|बारिश/.test(text) && weather) {
-      type = 'weather'
-      const today = weather?.forecast?.[0]
-      content = `For ${weather.location}: ${weather.condition}, ${weather.temperature}°C now, humidity ${weather.humidity}%, rain probability ${today?.rain ?? '—'}%.`
-    }
-
-    const res = await mockResponse({
-      type,
-      content,
-      source: 'offline',
-      model: 'local-fallback',
-      sources: [],
-      suggestions: [],
-    }, 400)
-    return res.data
-  }
+    },
+    { headers: getChatHeaders(), timeout: 55000 }
+  )
+  return res.data
 }

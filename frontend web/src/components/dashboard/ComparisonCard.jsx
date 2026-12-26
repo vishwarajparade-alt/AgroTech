@@ -1,17 +1,62 @@
 import { useState } from 'react'
-import { Award, CheckCircle2, ChevronDown, ChevronUp, AlertTriangle, HelpCircle, Scale, Coins, Sprout } from 'lucide-react'
+import { Award, Check, CheckCircle2, ChevronDown, ChevronUp, AlertTriangle, Copy, HelpCircle, Scale, Coins, Sprout } from 'lucide-react'
 
-function renderInlineBold(text) {
-  const parts = String(text || '').split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+function renderInlineFormatting(text) {
+  const parts = String(text || '').split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g)
   return parts.map((part, i) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return <strong key={i} className="font-semibold text-ink">{part.slice(2, -2)}</strong>
     }
     if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
-      return <code key={i} className="rounded bg-[var(--app-bg)] px-1 py-0.5 text-[12px] font-mono text-agri">{part.slice(1, -1)}</code>
+      return <code key={i} className="rounded bg-[var(--app-bg)] px-1.5 py-0.5 text-[12px] font-mono text-agri border border-[var(--app-border)]/70">{part.slice(1, -1)}</code>
+    }
+    const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/)
+    if (linkMatch) {
+      return (
+        <a
+          key={i}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-agri underline underline-offset-2 hover:opacity-80"
+        >
+          {linkMatch[1]}
+        </a>
+      )
     }
     return <span key={i}>{part}</span>
   })
+}
+
+const renderInlineBold = renderInlineFormatting
+
+function CodeBlock({ language, code }) {
+  const [copied, setCopied] = useState(false)
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    } catch { /* ignore */ }
+  }
+  return (
+    <div className="my-2.5 overflow-hidden rounded-xl border border-[var(--app-border)] bg-[#0f172a] text-slate-100 shadow-xs">
+      <div className="flex items-center justify-between border-b border-white/10 bg-white/5 px-3 py-1.5 text-[11px] font-mono text-slate-300">
+        <span>{language || 'code'}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-sans font-medium text-slate-200 hover:bg-white/10 transition-colors"
+        >
+          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre className="overflow-x-auto p-3 text-xs leading-relaxed font-mono">
+        <code>{code}</code>
+      </pre>
+    </div>
+  )
 }
 
 export function FormattedMessageContent({ text, isUser = false }) {
@@ -25,8 +70,24 @@ export function FormattedMessageContent({ text, isUser = false }) {
 
   while (i < lines.length) {
     const line = lines[i]
-    // Detect Markdown table block
-    if (line.trim().startsWith('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1])) {
+    const trimmed = line.trim()
+
+    // Fenced code block ```lang
+    if (trimmed.startsWith('```')) {
+      const lang = trimmed.slice(3).trim()
+      const codeLines = []
+      i += 1
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i])
+        i += 1
+      }
+      if (i < lines.length && lines[i].trim().startsWith('```')) i += 1
+      blocks.push({ type: 'code', language: lang, code: codeLines.join('\n'), key: `code-${i}` })
+      continue
+    }
+
+    // Markdown table block
+    if (trimmed.startsWith('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1])) {
       const tableLines = []
       while (i < lines.length && lines[i].trim().startsWith('|')) {
         tableLines.push(lines[i].trim())
@@ -39,14 +100,33 @@ export function FormattedMessageContent({ text, isUser = false }) {
       continue
     }
 
-    if (line.trim().startsWith('### ')) {
-      blocks.push({ type: 'h3', text: line.trim().slice(4), key: `h3-${i}` })
+    if (trimmed.startsWith('#### ')) {
+      blocks.push({ type: 'h4', text: trimmed.slice(5), key: `h4-${i}` })
       i += 1
       continue
     }
-    if (line.trim().startsWith('## ')) {
-      blocks.push({ type: 'h3', text: line.trim().slice(3), key: `h2-${i}` })
+    if (trimmed.startsWith('### ')) {
+      blocks.push({ type: 'h3', text: trimmed.slice(4), key: `h3-${i}` })
       i += 1
+      continue
+    }
+    if (trimmed.startsWith('## ')) {
+      blocks.push({ type: 'h2', text: trimmed.slice(3), key: `h2-${i}` })
+      i += 1
+      continue
+    }
+    if (trimmed.startsWith('# ')) {
+      blocks.push({ type: 'h2', text: trimmed.slice(2), key: `h1-${i}` })
+      i += 1
+      continue
+    }
+    if (trimmed.startsWith('> ')) {
+      const quoteLines = []
+      while (i < lines.length && lines[i].trim().startsWith('> ')) {
+        quoteLines.push(lines[i].trim().slice(2))
+        i += 1
+      }
+      blocks.push({ type: 'quote', text: quoteLines.join(' '), key: `qt-${i}` })
       continue
     }
     if (/^\s*[-•*]\s+/.test(line)) {
@@ -55,10 +135,19 @@ export function FormattedMessageContent({ text, isUser = false }) {
         items.push(lines[i].replace(/^\s*[-•*]\s+/, '').trim())
         i += 1
       }
-      blocks.push({ type: 'list', items, key: `ul-${i}` })
+      blocks.push({ type: 'ul', items, key: `ul-${i}` })
       continue
     }
-    if (line.trim() === '---') {
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = []
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, '').trim())
+        i += 1
+      }
+      blocks.push({ type: 'ol', items, key: `ol-${i}` })
+      continue
+    }
+    if (trimmed === '---') {
       blocks.push({ type: 'hr', key: `hr-${i}` })
       i += 1
       continue
@@ -69,27 +158,55 @@ export function FormattedMessageContent({ text, isUser = false }) {
   }
 
   return (
-    <div className="space-y-2 text-sm leading-relaxed text-ink">
+    <div className="space-y-2.5 text-sm leading-7 text-ink">
       {blocks.map((block) => {
-        if (block.type === 'h3') {
+        if (block.type === 'code') {
+          return <CodeBlock key={block.key} language={block.language} code={block.code} />
+        }
+        if (block.type === 'h2') {
+          return (
+            <h3 key={block.key} className="pt-2 font-display text-base font-bold text-ink">
+              {renderInlineFormatting(block.text)}
+            </h3>
+          )
+        }
+        if (block.type === 'h3' || block.type === 'h4') {
           return (
             <h4 key={block.key} className="pt-1 font-display text-sm font-bold text-ink">
-              {renderInlineBold(block.text)}
+              {renderInlineFormatting(block.text)}
             </h4>
+          )
+        }
+        if (block.type === 'quote') {
+          return (
+            <blockquote key={block.key} className="border-l-3 border-agri/60 bg-[var(--app-bg)]/70 px-3 py-2 text-xs leading-relaxed text-ink-soft rounded-r-lg">
+              {renderInlineFormatting(block.text)}
+            </blockquote>
           )
         }
         if (block.type === 'hr') {
           return <hr key={block.key} className="my-2 border-[var(--app-border)]" />
         }
-        if (block.type === 'list') {
+        if (block.type === 'ul') {
           return (
-            <ul key={block.key} className="space-y-1 pl-4 list-disc marker:text-agri">
+            <ul key={block.key} className="space-y-1.5 pl-5 list-disc marker:text-agri">
               {block.items.map((item, idx) => (
                 <li key={idx} className="text-ink">
-                  {renderInlineBold(item)}
+                  {renderInlineFormatting(item)}
                 </li>
               ))}
             </ul>
+          )
+        }
+        if (block.type === 'ol') {
+          return (
+            <ol key={block.key} className="space-y-1.5 pl-5 list-decimal marker:font-semibold marker:text-agri">
+              {block.items.map((item, idx) => (
+                <li key={idx} className="text-ink">
+                  {renderInlineFormatting(item)}
+                </li>
+              ))}
+            </ol>
           )
         }
         if (block.type === 'table') {
@@ -100,7 +217,7 @@ export function FormattedMessageContent({ text, isUser = false }) {
                   <tr>
                     {block.headers.map((h, idx) => (
                       <th key={idx} className="border-b border-[var(--app-border)] px-3 py-2 whitespace-nowrap">
-                        {renderInlineBold(h)}
+                        {renderInlineFormatting(h)}
                       </th>
                     ))}
                   </tr>
@@ -110,7 +227,7 @@ export function FormattedMessageContent({ text, isUser = false }) {
                     <tr key={rIdx} className="hover:bg-[var(--app-bg)]/50">
                       {row.map((cell, cIdx) => (
                         <td key={cIdx} className="px-3 py-2 align-top text-ink-soft">
-                          {renderInlineBold(cell)}
+                          {renderInlineFormatting(cell)}
                         </td>
                       ))}
                     </tr>
@@ -123,7 +240,7 @@ export function FormattedMessageContent({ text, isUser = false }) {
         if (!block.text.trim()) {
           return <div key={block.key} className="h-1" />
         }
-        return <p key={block.key}>{renderInlineBold(block.text)}</p>
+        return <p key={block.key}>{renderInlineFormatting(block.text)}</p>
       })}
     </div>
   )

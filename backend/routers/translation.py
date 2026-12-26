@@ -1,20 +1,13 @@
-"""Small, local UI translation service used by the farmer dashboard.
-
-The application deliberately uses the locally installed Ollama model for text
-that is not yet present in the hand-written translation catalogue.  This keeps
-the language switch useful on every module without sending farm information or
-screen text to a third-party translation service.
-"""
+"""Cloud-backed UI translation service used by the farmer dashboard (no Ollama)."""
 
 import json
 import re
 from typing import Literal
 
-import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from config import OLLAMA_BASE_URL, OLLAMA_MODEL
+from services.ai_provider_service import AIProviderError, generate_ai_completion
 
 router = APIRouter(prefix="/api/translation", tags=["translation"])
 
@@ -51,34 +44,21 @@ async def translate_ui(payload: TranslationRequest):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=70.0) as client:
-            response = await client.post(
-                f"{OLLAMA_BASE_URL}/api/chat",
-                json={
-                    "model": OLLAMA_MODEL,
-                    "messages": [
-                        {"role": "system", "content": "Return only valid JSON. Follow the requested output schema exactly."},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "stream": False,
-                    "format": "json",
-                    "options": {"temperature": 0},
-                },
-            )
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=503, detail="Local translation engine is unavailable.") from exc
-
-    if response.status_code != 200:
-        raise HTTPException(status_code=503, detail="Local translation engine is unavailable.")
-
-    try:
-        content = response.json().get("message", {}).get("content", "")
-        decoded = json.loads(content)
+        out = await generate_ai_completion(
+            system_prompt="Return only valid JSON matching the requested schema. No markdown.",
+            user_prompt=prompt,
+            history=[],
+            temperature=0.0,
+        )
+        raw_txt = out["content"].strip()
+        match = re.search(r"\{.*\}", raw_txt, re.S)
+        decoded = json.loads(match.group(0) if match else raw_txt)
         translations = decoded.get("translations")
         if not isinstance(translations, list) or len(translations) != len(texts):
             raise ValueError("Unexpected translation response")
         translations = [str(item).strip().translate(_DEVANAGARI_DIGITS) for item in translations]
-    except (ValueError, TypeError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=502, detail="Translation engine returned an invalid response.") from exc
-
-    return {"translations": translations, "language": payload.language}
+        return {"translations": translations}
+    except AIProviderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail="Cloud translation provider is currently unavailable.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Translation service could not parse the translated output.") from exc

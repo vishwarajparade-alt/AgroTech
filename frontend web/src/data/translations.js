@@ -139,7 +139,7 @@ export const TRANSLATIONS = {
   // Chat Panel
   chat: {
     welcome: {
-      en: "Namaste! I'm AgroTech AI, your intelligent farming assistant powered by Machine Learning & Ollama LLM. Ask me about crop health, diseases, pesticide dosing, weather forecasts, mandi timing, fertilizers, or government schemes.",
+      en: "Namaste! I'm AgroTech AI, your intelligent farming assistant powered by Cloud AI & verified Indian agricultural knowledge. Ask me about crop health, diseases, weather forecasts, mandi timing, fertilizers, or government schemes.",
       mr: "नमस्ते शेतकरी मित्रा! मी अॅग्रोटेक एआय आहे, तुमचा कृषी सल्लागार. मला पिकांचे रोग, खतांचे प्रमाण, कीटकनाशके, हवामान, बाजारभाव आणि सरकारी योजनांबद्दल विचारा.",
       hi: "नमस्ते किसान भाई! मैं एग्रोटेक एआई हूँ, आपका कृषि सहायक। मुझसे फसल के रोग, खाद की मात्रा, कीटनाशक, मौसम, मंडी भाव और सरकारी योजनाओं के बारे में पूछें.",
     },

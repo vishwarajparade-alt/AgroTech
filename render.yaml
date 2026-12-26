@@ -39,9 +39,21 @@ services:
         generateValue: true
       - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
       - key: HF_TOKEN
         sync: false
+      - key: HF_MODEL
+        value: Qwen/Qwen2.5-7B-Instruct
       - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: PEXELS_API_KEY
+        sync: false
+      - key: UNSPLASH_ACCESS_KEY
+        sync: false
+      - key: PIXABAY_API_KEY
         sync: false
       - key: DATA_GOV_IN_API_KEY
         sync: false

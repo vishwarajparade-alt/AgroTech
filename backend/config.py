@@ -21,10 +21,23 @@ sync_backend_env()
 HF_TOKEN = os.getenv("HF_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
+
+_RAW_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+# Guard against deprecated/nonexistent legacy default "gemini-3.8-flash"
+GEMINI_MODEL = (
+    "gemini-2.5-flash"
+    if not _RAW_GEMINI_MODEL or _RAW_GEMINI_MODEL == "gemini-3.8-flash"
+    else _RAW_GEMINI_MODEL
+)
+
+HF_MODEL = os.getenv("HF_MODEL", "Qwen/Qwen2.5-7B-Instruct").strip() or "Qwen/Qwen2.5-7B-Instruct"
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "base").strip()
 OPEN_METEO_API_KEY = os.getenv("OPEN_METEO_API_KEY", "").strip()
 DATA_GOV_IN_API_KEY = os.getenv("DATA_GOV_IN_API_KEY", "").strip()
+PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "").strip()
+UNSPLASH_ACCESS_KEY = os.getenv("UNSPLASH_ACCESS_KEY", "").strip()
+PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "").strip()
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8000"))
 CORS_ORIGINS = [
@@ -32,12 +45,8 @@ CORS_ORIGINS = [
     for origin in os.getenv("CORS_ORIGINS", "").split(",")
     if origin.strip()
 ]
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1:8b").strip()
 
 def get_hf_headers():
     if HF_TOKEN:
         return {"Authorization": f"Bearer {HF_TOKEN}"}
     return {}
-
-OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "llava:7b").strip()

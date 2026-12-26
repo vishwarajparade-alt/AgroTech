@@ -342,7 +342,7 @@ export default function DiseaseDetectionPage() {
     
     setIsConfirmingCrop(false)
     setLoading(true)
-    setLoaderLabel('Confirmed crop. Checking the leaf image with the local vision model…')
+    setLoaderLabel('Confirmed crop. Analyzing the leaf image with AgroTech Plant Vision…')
     setResult(null)
 
     const res = await analyzeLeafImage(pendingFile, confirmedCrop, preferredDiagnosisLanguage(user?.language), symptomAnswers)
@@ -412,7 +412,7 @@ export default function DiseaseDetectionPage() {
       <SectionHeader
         eyebrow="AI Crop Doctor"
         title="Plant Disease Detection & Treatment Guide"
-        description="Check a leaf photo with an Ollama vision model, describe symptoms for an AI-assisted comparison, or search the crop disease guide. Confirm uncertain results with a local KVK before treatment."
+        description="Analyze a leaf photo with AgroTech AI Plant Vision, describe symptoms for AI-assisted comparison, or search the crop disease guide. Confirm uncertain results with a local KVK before treatment."
       />
       <p className="-mt-4 rounded-xl border border-emerald/10 bg-emerald/5 px-4 py-2.5 text-xs text-ink-soft">Photo tip: capture one affected leaf, fruit, or stem in natural daylight, in focus, against a plain background.</p>
 

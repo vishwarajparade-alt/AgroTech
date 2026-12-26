@@ -13,7 +13,8 @@ from PIL import Image
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
-from config import GEMINI_API_KEY, GEMINI_MODEL, HF_TOKEN, OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_VISION_MODEL, get_hf_headers
+from config import HF_TOKEN, get_hf_headers
+from services.ai_provider_service import AIProviderError, generate_ai_completion, generate_vision_json
 
 router = APIRouter(prefix="/api/disease", tags=["disease"])
 
@@ -343,25 +344,13 @@ def _safe_photo_treatment(item: Dict[str, Any]) -> Dict[str, Any]:
     return treatment
 
 
-async def _ollama_vision_classify(contents: bytes, crop: str, language: str = "English", farmer_answers: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
-    """Classify a leaf with an installed Ollama vision model, grounded in the crop disease catalog."""
+async def _cloud_vision_classify(contents: bytes, crop: str, language: str = "English", farmer_answers: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Classify a leaf with configured cloud vision models (Gemini / OpenAI), grounded in the crop disease catalog."""
     try:
-        async with httpx.AsyncClient(timeout=3.0) as client:
-            tags = await client.get(f"{OLLAMA_BASE_URL}/api/tags")
-        if tags.status_code != 200:
-            return None
-        installed = [entry.get("name", "") for entry in tags.json().get("models", [])]
-        known_vision = ("qwen2.5vl", "qwen2.5-vl", "llava", "llama3.2-vision", "minicpm-v", "gemma3", "moondream", "granite3.2-vision")
-        vision_model = next((name for name in installed if name.lower() == OLLAMA_VISION_MODEL.lower()), None)
-        vision_model = vision_model or next((name for name in installed if any(key in name.lower() for key in known_vision)), None)
-        if not vision_model:
-            return None
-
         image = Image.open(io.BytesIO(contents)).convert("RGB")
         image.thumbnail((1280, 1280))
         image_buffer = io.BytesIO()
         image.save(image_buffer, format="JPEG", quality=88, optimize=True)
-        image_base64 = base64.b64encode(image_buffer.getvalue()).decode("ascii")
         candidates = _disease_candidates(crop)
         allowed_names = list(dict.fromkeys(f"{entry['crop']} — {entry['disease']}" for entry in candidates))
         answer_language = language if language in {"English", "Marathi", "Hindi"} else "English"
@@ -378,25 +367,9 @@ async def _ollama_vision_classify(contents: bytes, crop: str, language: str = "E
             f"Farmer observations (context only; do not treat as visual evidence): {json.dumps(farmer_answers or {}, ensure_ascii=False)}. "
             f"Candidate disease records: {json.dumps(allowed_names, ensure_ascii=False)}"
         )
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            response = await client.post(
-                f"{OLLAMA_BASE_URL}/api/chat",
-                json={
-                    "model": vision_model,
-                    "stream": False,
-                    "format": "json",
-                    "messages": [{"role": "user", "content": prompt, "images": [image_base64]}],
-                    "options": {"temperature": 0.1},
-                },
-            )
-        if response.status_code != 200:
-            return None
-        content = response.json().get("message", {}).get("content", "")
-        parsed = json.loads(content)
-        parsed["model"] = vision_model
-        return parsed
+        return await generate_vision_json(prompt, image_buffer.getvalue(), mime_type="image/jpeg")
     except Exception as error:
-        print("Ollama vision diagnosis error:", error)
+        print("Cloud vision diagnosis error:", type(error).__name__)
         return None
 
 
@@ -407,7 +380,7 @@ async def analyze_leaf(
     language: Optional[str] = Form("English"),
     farmer_answers: Optional[str] = Form("{}"),
 ):
-    """Diagnose a crop leaf image with Ollama vision, then a configured image classifier."""
+    """Diagnose a crop leaf image with configured Cloud Vision (Gemini/OpenAI), then Hugging Face classifier."""
     contents = await file.read()
     if not contents:
         raise HTTPException(status_code=400, detail="Empty file uploaded")
@@ -423,7 +396,7 @@ async def analyze_leaf(
         answers = json.loads(farmer_answers or "{}")
     except (TypeError, json.JSONDecodeError):
         answers = {}
-    vision = await _ollama_vision_classify(contents, crop or "", language or "English", answers)
+    vision = await _cloud_vision_classify(contents, crop or "", language or "English", answers)
     if vision:
         confidence = vision.get("confidence", 0)
         try:
@@ -437,7 +410,7 @@ async def analyze_leaf(
                 "found": False, "status": "not_plant", "message": "This image does not look like a crop leaf.",
                 "explanation": vision.get("explanation", "Please upload a clear photo of one affected leaf."),
                 "guidance": ["Photograph one leaf in daylight, with the affected area in focus.", "Include the whole leaf and avoid filters or strong shadows."],
-                "detectedVia": f"Ollama vision · {vision['model']}",
+                "detectedVia": vision.get("model", "AgroTech Cloud Vision"),
             }
         if not disease_label or disease_label.lower() in {"uncertain", "unknown", "none"} or confidence < 70 or vision.get("image_quality_status") in {"blurry", "too_dark", "too_far", "unclear"}:
             return {
@@ -448,7 +421,7 @@ async def analyze_leaf(
                 "image_quality_status": vision.get("image_quality_status", "unclear"),
                 "suggestions": vision.get("alternative_diseases", []),
                 "guidance": ["Take a sharp photo of the affected leaf and its underside in daylight.", "Select the crop name and describe when symptoms began.", "Ask a local KVK or agriculture officer to confirm before spraying."],
-                "detectedVia": f"Ollama vision · {vision['model']}",
+                "detectedVia": vision.get("model", "AgroTech Cloud Vision"),
             }
         matched = _match_disease_label(disease_label, crop or str(vision.get("crop", "")))
         if not matched:
@@ -457,7 +430,7 @@ async def analyze_leaf(
                 "explanation": vision.get("explanation", "We cannot safely map this result to a known crop disease."),
                 "observations": vision.get("visual_signs", []),
                 "guidance": ["Share the crop name and a clear photo with your local KVK/agriculture officer.", "Do not apply a pesticide based only on this result."],
-                "detectedVia": f"Ollama vision · {vision['model']}",
+                "detectedVia": vision.get("model", "AgroTech Cloud Vision"),
             }
         disease_name = matched["disease"].lower()
         healthy = "healthy" in disease_name
@@ -467,7 +440,7 @@ async def analyze_leaf(
             "plant_part": vision.get("plant_part", "unclear"), "image_quality_status": vision.get("image_quality_status", "unclear"),
             "symptoms": matched.get("symptoms", []), "observations": vision.get("visual_signs", []),
             "explanation": vision.get("explanation", ""), "treatment": _safe_photo_treatment(matched),
-            "videos": matched.get("videos", []), "detectedVia": f"Ollama vision · {vision['model']}",
+            "videos": matched.get("videos", []), "detectedVia": vision.get("model", "AgroTech Cloud Vision"),
             "alternatives": vision.get("alternative_diseases", []),
         }
 
@@ -476,7 +449,7 @@ async def analyze_leaf(
         try:
             async with httpx.AsyncClient(timeout=25.0) as client:
                 response = await client.post(
-                    "https://api-inference.huggingface.co/models/linkanjarad/mobilenet_v2_1.0_224-plant-disease-identification",
+                    "https://router.huggingface.co/hf-inference/models/linkanjarad/mobilenet_v2_1.0_224-plant-disease-identification",
                     headers=get_hf_headers(), content=contents,
                 )
             data = response.json() if response.status_code == 200 else None
@@ -493,20 +466,20 @@ async def analyze_leaf(
                             "detectedVia": "Plant disease image classifier (Hugging Face)",
                         }
         except Exception as error:
-            print("External image classifier error:", error)
+            print("External image classifier error:", type(error).__name__)
 
     return {
         "found": False, "status": "vision_model_unavailable",
-        "message": "No image-capable disease model is available to inspect this photo.",
-        "explanation": f"No supported image model is installed in Ollama yet. This app is configured to use {OLLAMA_VISION_MODEL} for leaf photos.",
-        "guidance": [f"Finish installing the configured vision model with `ollama pull {OLLAMA_VISION_MODEL}`, then retry.", "Or describe the crop and visible symptoms in the symptom tab.", "Do not use a color-only result to decide what to spray."],
-        "detectedVia": "No image model available",
+        "message": "No image-capable disease model is currently configured to inspect this photo.",
+        "explanation": "Add GEMINI_API_KEY, OPENAI_API_KEY, or HF_TOKEN to the backend environment to enable leaf photo disease vision.",
+        "guidance": ["Configure a vision API key on the backend and retry.", "Or use the 'Describe Symptoms' or 'Search Disease Directly' tabs below.", "Do not use a color-only guess to decide what to spray."],
+        "detectedVia": "No vision model configured",
     }
 
 
 @router.post("/diagnose-text")
 async def diagnose_by_symptoms(payload: SymptomQuery):
-    """Use Ollama to compare farmer-described symptoms with crop-specific disease records."""
+    """Compare farmer-described symptoms with crop-specific disease records using configured AI or symptom catalog matching."""
     description = payload.description.strip()
     if len(description) < 8:
         return {
@@ -524,44 +497,42 @@ async def diagnose_by_symptoms(payload: SymptomQuery):
         f"Farmer description: {description}\nCandidate records: {json.dumps(candidates, ensure_ascii=False)}"
     )
     try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            response = await client.post(
-                f"{OLLAMA_BASE_URL}/api/chat",
-                json={
-                    "model": OLLAMA_MODEL, "stream": False, "format": "json",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "options": {"temperature": 0.1},
-                },
-            )
-        if response.status_code == 200:
-            parsed = json.loads(response.json().get("message", {}).get("content", "{}"))
-            confidence = float(parsed.get("confidence", 0))
-            confidence = confidence * 100 if confidence <= 1 else confidence
-            label = str(parsed.get("disease", ""))
-            matched = _match_disease_label(label, payload.crop or str(parsed.get("crop", "")))
-            if matched and confidence >= 65:
-                healthy = "healthy" in matched["disease"].lower()
-                return {
-                    "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
-                    "confidence": round(min(confidence, 95), 1), "severity": "None" if healthy else "Needs field confirmation",
-                    "symptoms": matched.get("symptoms", []), "observations": parsed.get("matching_signs", []),
-                    "explanation": parsed.get("explanation", ""), "treatment": _safe_photo_treatment(matched),
-                    "videos": matched.get("videos", []), "detectedVia": f"Ollama symptom reasoning · {OLLAMA_MODEL}",
-                }
+        res = await generate_ai_completion(
+            system_prompt="You are a plant pathology assistant. Return valid JSON only with no markdown fence.",
+            user_prompt=prompt,
+            history=[],
+            temperature=0.1,
+        )
+        raw_txt = res["content"].strip()
+        json_match = re.search(r"\{.*\}", raw_txt, re.S)
+        parsed = json.loads(json_match.group(0) if json_match else raw_txt)
+        confidence = float(parsed.get("confidence", 0))
+        confidence = confidence * 100 if confidence <= 1 else confidence
+        label = str(parsed.get("disease", ""))
+        matched = _match_disease_label(label, payload.crop or str(parsed.get("crop", "")))
+        if matched and confidence >= 65:
+            healthy = "healthy" in matched["disease"].lower()
             return {
-                "found": False, "status": "uncertain", "message": "These symptoms are not enough to identify one disease reliably.",
-                "explanation": parsed.get("explanation", "More field details or a clear photo are needed."),
-                "observations": parsed.get("matching_signs", []),
-                "guidance": ["Tell us the crop and whether symptoms are on old or new leaves.", "Describe the colour and shape of marks and how quickly they spread.", "Ask a local KVK/agriculture officer to confirm before spraying."],
-                "detectedVia": f"Ollama symptom reasoning · {OLLAMA_MODEL}",
+                "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
+                "confidence": round(min(confidence, 95), 1), "severity": "None" if healthy else "Needs field confirmation",
+                "symptoms": matched.get("symptoms", []), "observations": parsed.get("matching_signs", []),
+                "explanation": parsed.get("explanation", ""), "treatment": _safe_photo_treatment(matched),
+                "videos": matched.get("videos", []), "detectedVia": f"{res['source'].title()} symptom reasoning · {res['model']}",
             }
-    except Exception as error:
-        print("Ollama symptom diagnosis error:", error)
+        return {
+            "found": False, "status": "uncertain", "message": "These symptoms are not enough to identify one disease reliably.",
+            "explanation": parsed.get("explanation", "More field details or a clear photo are needed."),
+            "observations": parsed.get("matching_signs", []),
+            "guidance": ["Tell us the crop and whether symptoms are on old or new leaves.", "Describe the colour and shape of marks and how quickly they spread.", "Ask a local KVK/agriculture officer to confirm before spraying."],
+            "detectedVia": f"{res['source'].title()} symptom reasoning · {res['model']}",
+        }
+    except (AIProviderError, ValueError, KeyError, json.JSONDecodeError) as error:
+        print("Cloud symptom diagnosis unavailable/fallback:", type(error).__name__)
 
     return {
-        "found": False, "status": "model_unavailable", "message": "The AI diagnosis model is not reachable right now.",
-        "explanation": "Please retry when the Ollama service is online, or use the crop guide and ask a local KVK/agriculture officer.",
-        "guidance": ["Check that Ollama is running and the selected model is installed.", "Do not apply a pesticide based only on a symptom guess."],
+        "found": False, "status": "model_unavailable", "message": "AI symptom reasoning is not configured right now.",
+        "explanation": "Use the 'Search Disease Directly' tab to browse the 190+ verified disease catalog, or consult your local KVK/agriculture officer.",
+        "guidance": ["Configure GEMINI_API_KEY, OPENAI_API_KEY, or HF_TOKEN on the backend for AI symptom comparison.", "Do not apply a pesticide based only on a symptom guess."],
     }
 
 
