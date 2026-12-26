@@ -25,6 +25,7 @@ import json
 import logging
 import os
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import HTTPException
@@ -34,6 +35,7 @@ from config import (
     GEMINI_MODEL,
     HF_MODEL,
     HF_TOKEN,
+    OLLAMA_API_KEY,
     OLLAMA_BASE_URL,
     OLLAMA_CUSTOM_MODEL,
     OLLAMA_ENABLED,
@@ -164,6 +166,7 @@ def _get_runtime_keys() -> Dict[str, Any]:
 
     ollama_enabled = _env_bool("OLLAMA_ENABLED", OLLAMA_ENABLED)
     ollama_base_url = (_clean_env("OLLAMA_BASE_URL", OLLAMA_BASE_URL) or "http://127.0.0.1:11434").rstrip("/")
+    ollama_api_key = _clean_env("OLLAMA_API_KEY", OLLAMA_API_KEY)
     ollama_model = _clean_env("OLLAMA_MODEL", OLLAMA_MODEL) or "llama3.2:3b"
     ollama_reasoning = _clean_env("OLLAMA_REASONING_MODEL", OLLAMA_REASONING_MODEL) or "llama3.1:8b"
     ollama_vision = _clean_env("OLLAMA_VISION_MODEL", OLLAMA_VISION_MODEL) or "llava:7b"
@@ -178,11 +181,60 @@ def _get_runtime_keys() -> Dict[str, Any]:
         "hf_model": hf_model,
         "ollama_enabled": ollama_enabled,
         "ollama_base_url": ollama_base_url,
+        "ollama_api_key": ollama_api_key,
         "ollama_model": ollama_model,
         "ollama_reasoning_model": ollama_reasoning,
         "ollama_vision_model": ollama_vision,
         "ollama_custom_model": ollama_custom,
     }
+
+
+_LOCAL_OLLAMA_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _validate_ollama_base_url(base_url: str) -> Tuple[bool, str, bool]:
+    """
+    Validate configured OLLAMA_BASE_URL safely.
+    Returns `(is_valid, error_message, is_local_loopback)`.
+    Rejects non-HTTP(S) schemes, embedded credentials, query/fragment components,
+    and plain HTTP on non-loopback (remote/public) hosts.
+    """
+    cleaned = (base_url or "").strip().rstrip("/")
+    if not cleaned:
+        return False, "OLLAMA_BASE_URL is empty.", False
+    try:
+        parsed = urlparse(cleaned)
+    except Exception:
+        return False, "OLLAMA_BASE_URL could not be parsed.", False
+
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        return False, "Invalid OLLAMA_BASE_URL: must start with https:// (or http:// for localhost).", False
+    if parsed.username or parsed.password:
+        return False, "Unsafe OLLAMA_BASE_URL: embedded credentials are not allowed; use OLLAMA_API_KEY instead.", False
+    if parsed.query or parsed.fragment:
+        return False, "Invalid OLLAMA_BASE_URL: query strings and fragments are not allowed.", False
+
+    is_local = host in _LOCAL_OLLAMA_HOSTS
+    if scheme == "http" and not is_local:
+        return (
+            False,
+            "Unsafe OLLAMA_BASE_URL: remote Ollama endpoints must use HTTPS (plain HTTP is allowed only for local loopback hosts).",
+            False,
+        )
+    return True, "", is_local
+
+
+def _build_ollama_headers(api_key: str = "", content_type_json: bool = False) -> Dict[str, str]:
+    """Build outbound Ollama HTTP headers without sending Authorization when OLLAMA_API_KEY is empty."""
+    headers: Dict[str, str] = {}
+    if content_type_json:
+        headers["Content-Type"] = "application/json"
+    token = (api_key or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 def _match_ollama_tag(target: str, installed_models: List[str], allow_family_prefix: bool = True) -> Optional[str]:
@@ -204,43 +256,42 @@ def _match_ollama_tag(target: str, installed_models: List[str], allow_family_pre
 
 def _probe_ollama(keys: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     rt = keys or _get_runtime_keys()
+    base_state = {
+        "enabled": rt["ollama_enabled"],
+        "reachable": False,
+        "installed_models": [],
+        "default_model": rt["ollama_model"],
+        "reasoning_model": rt["ollama_reasoning_model"],
+        "vision_model": rt["ollama_vision_model"],
+        "custom_model": rt["ollama_custom_model"],
+        "auth_failed": False,
+        "url_invalid": False,
+        "error": None,
+    }
     if not rt["ollama_enabled"]:
-        return {
-            "enabled": False,
-            "reachable": False,
-            "installed_models": [],
-            "default_model": rt["ollama_model"],
-            "reasoning_model": rt["ollama_reasoning_model"],
-            "vision_model": rt["ollama_vision_model"],
-            "custom_model": rt["ollama_custom_model"],
-            "error": None,
-        }
+        return base_state
 
     base = rt["ollama_base_url"]
-    if not base.startswith(("http://", "https://")):
-        return {
-            "enabled": True,
-            "reachable": False,
-            "installed_models": [],
-            "default_model": rt["ollama_model"],
-            "reasoning_model": rt["ollama_reasoning_model"],
-            "vision_model": rt["ollama_vision_model"],
-            "custom_model": rt["ollama_custom_model"],
-            "error": "Invalid OLLAMA_BASE_URL scheme configured.",
-        }
+    url_ok, url_err, is_local = _validate_ollama_base_url(base)
+    if not url_ok:
+        logger.warning("Rejected unsafe or invalid OLLAMA_BASE_URL configuration.")
+        return {**base_state, "url_invalid": True, "error": url_err}
 
+    timeout = httpx.Timeout(2.5, connect=1.5) if is_local else httpx.Timeout(5.0, connect=3.0)
+    headers = _build_ollama_headers(rt.get("ollama_api_key", ""))
     try:
-        with httpx.Client(timeout=httpx.Timeout(2.0, connect=1.0)) as client:
-            res = client.get(f"{base}/api/tags")
+        with httpx.Client(timeout=timeout) as client:
+            res = client.get(f"{base}/api/tags", headers=headers)
+        if res.status_code in (401, 403):
+            logger.warning("Ollama health check rejected credentials: HTTP %d", res.status_code)
+            return {
+                **base_state,
+                "auth_failed": True,
+                "error": "Ollama server authentication failed. Check server OLLAMA_API_KEY configuration.",
+            }
         if res.status_code != 200:
             return {
-                "enabled": True,
-                "reachable": False,
-                "installed_models": [],
-                "default_model": rt["ollama_model"],
-                "reasoning_model": rt["ollama_reasoning_model"],
-                "vision_model": rt["ollama_vision_model"],
-                "custom_model": rt["ollama_custom_model"],
+                **base_state,
                 "error": f"Ollama health check returned HTTP {res.status_code}.",
             }
         data = res.json()
@@ -250,27 +301,12 @@ def _probe_ollama(keys: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
             for m in raw_models
             if isinstance(m, dict) and (m.get("name") or m.get("model"))
         ]
-        return {
-            "enabled": True,
-            "reachable": True,
-            "installed_models": installed,
-            "default_model": rt["ollama_model"],
-            "reasoning_model": rt["ollama_reasoning_model"],
-            "vision_model": rt["ollama_vision_model"],
-            "custom_model": rt["ollama_custom_model"],
-            "error": None,
-        }
+        return {**base_state, "reachable": True, "installed_models": installed}
     except Exception as exc:
-        logger.warning("Local Ollama unreachable during health check: %s", type(exc).__name__)
+        logger.warning("Ollama unreachable during health check: %s", type(exc).__name__)
         return {
-            "enabled": True,
-            "reachable": False,
-            "installed_models": [],
-            "default_model": rt["ollama_model"],
-            "reasoning_model": rt["ollama_reasoning_model"],
-            "vision_model": rt["ollama_vision_model"],
-            "custom_model": rt["ollama_custom_model"],
-            "error": "Ollama service is offline or unreachable. Start local Ollama to use local models.",
+            **base_state,
+            "error": "Ollama service is offline or unreachable. Start Ollama or verify your Ollama host URL.",
         }
 
 
@@ -602,9 +638,23 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
                     status_code=503,
                     provider="ollama",
                 )
+            if ollama_probe.get("url_invalid"):
+                raise AIProviderError(
+                    ollama_probe.get("error") or "Invalid OLLAMA_BASE_URL configuration.",
+                    code="UNSAFE_OLLAMA_URL",
+                    status_code=503,
+                    provider="ollama",
+                )
+            if ollama_probe.get("auth_failed"):
+                raise AIProviderError(
+                    ollama_probe.get("error") or "Ollama server authentication failed. Check OLLAMA_API_KEY.",
+                    code="AUTH_ERROR",
+                    status_code=502,
+                    provider="ollama",
+                )
             if not ollama_probe["reachable"]:
                 raise AIProviderError(
-                    "Local Ollama service is offline or unreachable. Start Ollama (`ollama serve`) and try again.",
+                    ollama_probe.get("error") or "Ollama service is offline or unreachable. Verify Ollama is running and try again.",
                     code="OLLAMA_OFFLINE",
                     status_code=503,
                     provider="ollama",
@@ -660,9 +710,23 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
 
     if not configured_defaults:
         if keys["ollama_enabled"] and not ollama_probe["reachable"] and not any_cloud:
+            if ollama_probe.get("url_invalid"):
+                raise AIProviderError(
+                    ollama_probe.get("error") or "Invalid OLLAMA_BASE_URL configuration.",
+                    code="UNSAFE_OLLAMA_URL",
+                    status_code=503,
+                    provider="ollama",
+                )
+            if ollama_probe.get("auth_failed"):
+                raise AIProviderError(
+                    ollama_probe.get("error") or "Ollama server authentication failed. Check OLLAMA_API_KEY.",
+                    code="AUTH_ERROR",
+                    status_code=502,
+                    provider="ollama",
+                )
             raise AIProviderError(
-                "Local Ollama is offline or unreachable and no cloud AI key is configured. "
-                "Start Ollama (`ollama serve`) or configure GEMINI_API_KEY, OPENAI_API_KEY, or HF_TOKEN.",
+                ollama_probe.get("error")
+                or "Ollama service is offline or unreachable and no cloud AI key is configured.",
                 code="OLLAMA_OFFLINE",
                 status_code=503,
                 provider="ollama",
@@ -847,7 +911,12 @@ async def _stream_ollama(
     history: List[Dict[str, str]],
     image_attachments: Optional[List[Dict[str, Any]]],
     temperature: float,
+    api_key: str = "",
 ) -> AsyncIterator[str]:
+    url_ok, url_err, is_local = _validate_ollama_base_url(base_url)
+    if not url_ok:
+        raise AIProviderError(url_err, code="UNSAFE_OLLAMA_URL", status_code=503, provider="ollama")
+
     messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     for turn in history[-14:]:
         role = turn.get("role")
@@ -873,17 +942,19 @@ async def _stream_ollama(
             "num_predict": 1600,
         },
     }
+    timeout = httpx.Timeout(90.0, connect=5.0 if is_local else 10.0)
+    headers = _build_ollama_headers(api_key, content_type_json=True)
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=5.0)) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream(
                 "POST",
-                f"{base_url}/api/chat",
-                headers={"Content-Type": "application/json"},
+                f"{base_url.rstrip('/')}/api/chat",
+                headers=headers,
                 json=payload,
             ) as response:
                 if response.status_code == 404:
                     raise AIProviderError(
-                        f"Ollama model '{model}' was not found locally. Check installed models with `ollama list`.",
+                        f"Ollama model '{model}' was not found on the server. Check installed models with `ollama list`.",
                         code="MODEL_NOT_FOUND",
                         status_code=503,
                         provider="ollama",
@@ -1027,6 +1098,7 @@ async def stream_ai_completion(
                     history,
                     image_attachments,
                     temperature,
+                    api_key=keys["ollama_api_key"],
                 )
             elif provider == "gemini":
                 gen = _stream_gemini(

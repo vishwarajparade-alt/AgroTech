@@ -36,6 +36,7 @@ HF_MODEL = os.getenv("HF_MODEL", "Qwen/Qwen2.5-7B-Instruct").strip() or "Qwen/Qw
 # Local / Dedicated Ollama Multi-Model Configuration (disabled by default in cloud Render unless explicitly enabled)
 OLLAMA_ENABLED = os.getenv("OLLAMA_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/") or "http://127.0.0.1:11434"
+OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "").strip()
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b").strip() or "llama3.2:3b"
 OLLAMA_REASONING_MODEL = os.getenv("OLLAMA_REASONING_MODEL", "llama3.1:8b").strip() or "llama3.1:8b"
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "llava:7b").strip() or "llava:7b"
