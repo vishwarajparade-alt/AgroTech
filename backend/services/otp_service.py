@@ -36,6 +36,11 @@ import httpx
 from fastapi import HTTPException
 
 from config import ENV_PATH, sync_backend_env
+from services.gmail_oauth_service import (
+    get_gmail_oauth_settings,
+    is_gmail_api_configured,
+    send_email_via_gmail_api,
+)
 
 sync_backend_env()
 
@@ -144,6 +149,7 @@ def _read_smtp_config() -> Dict[str, Any]:
 
 def get_provider_capabilities() -> Dict[str, bool]:
     sync_backend_env()
+    gmail_api_ready = is_gmail_api_configured()
     smtp_host = _clean_env("SMTP_HOST", "smtp.gmail.com") or "smtp.gmail.com"
     smtp_ready = bool(smtp_host and _clean_env("SMTP_USER", "") and os.getenv("SMTP_PASSWORD", "").strip())
     resend_ready = bool(_clean_env("RESEND_API_KEY", ""))
@@ -154,7 +160,7 @@ def get_provider_capabilities() -> Dict[str, bool]:
     )
     webhook_sms_ready = bool(_clean_env("SMS_WEBHOOK_URL", ""))
     return {
-        "email": smtp_ready or resend_ready,
+        "email": gmail_api_ready or resend_ready or smtp_ready,
         "sms": twilio_ready or webhook_sms_ready,
     }
 
@@ -573,7 +579,16 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
     sync_backend_env()
     recipient_masked = mask_contact("email", recipient_email)
 
-    # 1. Resend HTTP API (checked BEFORE Gmail SMTP; uses HTTPS port 443)
+    # 1. Gmail API OAuth 2.0 (highest priority; HTTPS port 443)
+    if is_gmail_api_configured():
+        oauth_cfg = get_gmail_oauth_settings()
+        sender_email = oauth_cfg["sender_email"]
+        from_addr = f"AgroTech AI <{sender_email}>"
+        msg = _build_otp_email_message(from_addr, recipient_email, sender_email, code, purpose_label)
+        send_email_via_gmail_api(msg, purpose_label)
+        return
+
+    # 2. Resend HTTP API (fallback #1; HTTPS port 443)
     resend_key = _clean_env("RESEND_API_KEY", "")
     if resend_key:
         from_email = _clean_env("RESEND_FROM_EMAIL", "") or "AgroTech AI <onboarding@resend.dev>"
@@ -589,11 +604,13 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
         _send_via_resend(resend_key, from_email, recipient_email, subject, body, purpose_label)
         return
 
-    # 2. SMTP (Gmail App Password default host smtp.gmail.com port 587 STARTTLS, with 465 SSL fallback)
+    # 3. SMTP (fallback #2; Gmail App Password port 587 STARTTLS, with 465 SSL fallback)
     cfg = _read_smtp_config()
     if not (cfg["host"] and cfg["user"] and cfg["password"]):
         logger.error(
-            "Email OTP delivery requested but SMTP config incomplete | host_set=%s user_set=%s pass_set=%s",
+            "Email OTP delivery requested but no email provider is configured | gmail_api=%s resend=%s smtp_host=%s smtp_user=%s smtp_pass=%s",
+            False,
+            False,
             bool(cfg["host"]),
             bool(cfg["user"]),
             bool(cfg["password"]),
@@ -602,7 +619,8 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
             status_code=503,
             detail=(
                 "Email OTP delivery is not configured on the server. "
-                "Set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER, and SMTP_PASSWORD (Google App Password) in backend/.env."
+                "Configure Gmail API OAuth (GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN), "
+                "RESEND_API_KEY, or SMTP credentials."
             ),
         )
 
@@ -610,11 +628,76 @@ def _send_real_email_otp(recipient_email: str, code: str, purpose_label: str) ->
     _send_via_smtp_with_diagnostics(cfg, msg, recipient_masked, purpose_label)
 
 
+def _send_gmail_api_diagnostic(now: int, target_email: str, masked: str) -> Dict[str, Any]:
+    oauth_cfg = get_gmail_oauth_settings()
+    sender_email = oauth_cfg["sender_email"]
+    from_addr = f"AgroTech AI <{sender_email}>"
+    msg = EmailMessage()
+    msg["Subject"] = "AgroTech AI — Official Gmail API OAuth Diagnostic Test"
+    msg["From"] = from_addr
+    msg["To"] = target_email
+    msg.set_content(
+        f"AgroTech AI Gmail API OAuth Diagnostic Test succeeded at unix timestamp {now}.\n"
+        f"Sender: {sender_email}\n"
+        f"No OTP, access token, refresh token, or client secret is included in this diagnostic message."
+    )
+    msg_id = send_email_via_gmail_api(msg, "Gmail API Diagnostic Test")
+    return {
+        "status": "ok",
+        "provider": "gmail_api",
+        "from_email": from_addr,
+        "target": masked,
+        "message_id": msg_id,
+        "message": f"Diagnostic test email delivered via Gmail API from {sender_email} to {masked}.",
+    }
+
+
+def run_gmail_api_diagnostic_test(data_dir: Path) -> Dict[str, Any]:
+    """
+    Safe diagnostic test endpoint helper for Gmail API OAuth: sends strictly to
+    agrotechai.official@gmail.com with a 60s cooldown and zero secret exposure.
+    """
+    sync_backend_env()
+    if not is_gmail_api_configured():
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Gmail API OAuth is not configured on the server. Set GMAIL_CLIENT_ID, "
+                "GMAIL_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN (or complete /api/auth/gmail/authorize)."
+            ),
+        )
+
+    challenges_path = data_dir / "otp_challenges.json"
+    store = _load_json_store(challenges_path)
+    now = int(time.time())
+    diag_key = "diagnostic:email:self"
+    existing = store.get(diag_key) or {}
+    last_sent = int(existing.get("last_sent_at", 0))
+    if now - last_sent < OTP_COOLDOWN_SECONDS:
+        wait_s = OTP_COOLDOWN_SECONDS - (now - last_sent)
+        raise HTTPException(
+            status_code=429,
+            detail=f"Email diagnostic test is rate-limited. Wait {wait_s} seconds before testing again.",
+        )
+
+    target_email = OFFICIAL_TEST_EMAIL
+    masked = mask_contact("email", target_email)
+    result = _send_gmail_api_diagnostic(now, target_email, masked)
+    store[diag_key] = {
+        "purpose": "diagnostic",
+        "channel": "email",
+        "created_at": now,
+        "last_sent_at": now,
+    }
+    _atomic_write_json(challenges_path, store)
+    return result
+
+
 def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
     """
     Safe diagnostic test endpoint helper: sends a non-OTP connectivity test message
-    strictly to agrotechai.official@gmail.com, checking Resend first (if RESEND_API_KEY
-    is set) and otherwise SMTP, with a 60s cooldown.
+    strictly to agrotechai.official@gmail.com in provider priority order:
+    Gmail API -> Resend -> SMTP, with a 60s cooldown.
     """
     sync_backend_env()
     target_email = OFFICIAL_TEST_EMAIL
@@ -632,6 +715,17 @@ def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
             status_code=429,
             detail=f"Email diagnostic test is rate-limited. Wait {wait_s} seconds before testing again.",
         )
+
+    if is_gmail_api_configured():
+        result = _send_gmail_api_diagnostic(now, target_email, masked)
+        store[diag_key] = {
+            "purpose": "diagnostic",
+            "channel": "email",
+            "created_at": now,
+            "last_sent_at": now,
+        }
+        _atomic_write_json(challenges_path, store)
+        return result
 
     resend_key = _clean_env("RESEND_API_KEY", "")
     if resend_key:
@@ -664,8 +758,8 @@ def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
         raise HTTPException(
             status_code=503,
             detail=(
-                "Email delivery is not configured. Set RESEND_API_KEY (recommended for cloud hosts) or "
-                "SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD on the server."
+                "Email delivery is not configured. Configure Gmail API OAuth, RESEND_API_KEY, "
+                "or SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASSWORD on the server."
             ),
         )
 

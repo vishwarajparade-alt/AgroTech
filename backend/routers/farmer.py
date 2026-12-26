@@ -1,7 +1,8 @@
-import json
 import base64
 import hashlib
 import hmac
+import html as html_lib
+import json
 import os
 import re
 import secrets
@@ -12,8 +13,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Literal
 from fastapi import APIRouter, HTTPException, Header
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from services.gmail_oauth_service import (
+    build_gmail_authorize_url,
+    exchange_gmail_oauth_callback,
+    get_cached_bootstrap_refresh_token,
+    get_gmail_oauth_public_status,
+    verify_admin_secret,
+)
 from services.otp_service import (
     build_generic_reset_otp_response,
     create_and_send_otp,
@@ -21,6 +30,7 @@ from services.otp_service import (
     issue_reset_token,
     peek_pending_registration,
     pop_pending_registration,
+    run_gmail_api_diagnostic_test,
     run_smtp_delivery_test,
     save_pending_registration,
     verify_and_consume_reset_token,
@@ -381,6 +391,20 @@ def _find_farmer_by_identifier(farmers: Dict[str, Any], identifier: str) -> Tupl
     return None, None
 
 
+def _extract_admin_secret(
+    x_admin_secret: Optional[str],
+    authorization: Optional[str],
+    query_secret: Optional[str] = None,
+) -> Optional[str]:
+    if x_admin_secret and x_admin_secret.strip():
+        return x_admin_secret.strip()
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization.split(" ", 1)[1].strip()
+    if query_secret and query_secret.strip():
+        return query_secret.strip()
+    return None
+
+
 @router.get("/auth/otp/providers")
 def otp_provider_status():
     """Report which real OTP delivery channels (email/SMS) are configured on the backend."""
@@ -391,10 +415,149 @@ def otp_provider_status():
 def test_official_smtp_delivery():
     """
     Safe diagnostic endpoint restricted strictly to agrotechai.official@gmail.com.
-    Tests Resend HTTP API first when RESEND_API_KEY is set, otherwise Gmail SMTP,
+    Tests email providers in priority order (Gmail API -> Resend -> SMTP),
     with a 60-second cooldown and without exposing credentials or OTPs.
     """
     return run_smtp_delivery_test(DATA_DIR)
+
+
+@router.get("/auth/gmail/status")
+def gmail_oauth_status():
+    """Non-sensitive Gmail API OAuth readiness status (no tokens or secrets exposed)."""
+    return get_gmail_oauth_public_status()
+
+
+@router.get("/auth/gmail/authorize")
+def gmail_oauth_authorize(
+    admin_secret: Optional[str] = None,
+    response_mode: Literal["redirect", "json"] = "redirect",
+    x_admin_secret: Optional[str] = Header(default=None, alias="X-Admin-Secret"),
+    authorization: Optional[str] = Header(default=None),
+):
+    """
+    Admin-only Gmail OAuth 2.0 initiation endpoint protected by GMAIL_OAUTH_ADMIN_SECRET.
+    Requests offline access with minimum scope `https://www.googleapis.com/auth/gmail.send`.
+    """
+    supplied = _extract_admin_secret(x_admin_secret, authorization, admin_secret)
+    verify_admin_secret(supplied)
+    auth_payload = build_gmail_authorize_url(AUTH_SECRET)
+    if response_mode == "json":
+        return JSONResponse(content=auth_payload, headers={"Cache-Control": "no-store"})
+    return RedirectResponse(
+        url=auth_payload["authorization_url"],
+        status_code=302,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+@router.get("/auth/gmail/callback")
+def gmail_oauth_callback(
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+    format: Literal["html", "json"] = "html",
+):
+    """
+    Google OAuth 2.0 callback handler at `/api/auth/gmail/callback`.
+    Validates signed single-use HMAC state and exchanges authorization code for tokens in memory only.
+    Never logs or writes tokens to disk, and never embeds raw tokens in public responses.
+    """
+    if error:
+        safe_err = "".join(ch for ch in error if ch.isalnum() or ch in ("_", "-", " "))[:80] or "access_denied"
+        raise HTTPException(status_code=400, detail=f"Google OAuth authorization was denied or failed ({safe_err}).")
+
+    result = exchange_gmail_oauth_callback(code or "", state or "", AUTH_SECRET)
+    if format == "json":
+        return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
+
+    status_badge = "Refresh token received in RAM" if result["refresh_token_received"] else "Access token refreshed"
+    safe_badge = html_lib.escape(status_badge, quote=True)
+    safe_sender = html_lib.escape(str(result["sender_email"]), quote=True)
+    safe_scope = html_lib.escape(str(result["scope"]), quote=True)
+    safe_note = html_lib.escape(str(result["note"]), quote=True)
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgroTech AI — Gmail OAuth Complete</title>
+  <style>
+    body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; background: #FFF9EF; color: #1B1840; margin: 0; padding: 32px 16px; }}
+    .card {{ max-width: 560px; margin: 0 auto; background: #FFFFFF; border: 1px solid #E2E0F2; border-radius: 16px; padding: 28px; box-shadow: 0 12px 32px rgba(27,24,64,0.08); }}
+    h1 {{ font-size: 20px; margin: 0 0 10px; }}
+    p, li {{ font-size: 14px; line-height: 1.55; color: #4C496E; }}
+    .badge {{ display: inline-block; background: #ECFDF5; color: #065F46; border: 1px solid #A7F3D0; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; margin-bottom: 14px; }}
+    .box {{ background: #FFF9EF; border: 1px solid #F4A81D; border-radius: 10px; padding: 14px; margin-top: 16px; }}
+    input, button {{ width: 100%; box-sizing: border-box; font-size: 14px; padding: 10px 12px; border-radius: 8px; margin-top: 8px; }}
+    input {{ border: 1px solid #D1D5DB; }}
+    button {{ background: #1B1840; color: #FFFFFF; border: none; font-weight: 600; cursor: pointer; }}
+    pre {{ background: #111827; color: #F9FAFB; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 12px; display: none; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">{safe_badge}</div>
+    <h1>Gmail OAuth Authorization Complete</h1>
+    <p>Sender: <strong>{safe_sender}</strong> &middot; Scope: <code>{safe_scope}</code></p>
+    <p>{safe_note}</p>
+    <div class="box">
+      <strong>Admin Bootstrap: Retrieve <code>GMAIL_REFRESH_TOKEN</code></strong>
+      <p>Enter your <code>GMAIL_OAUTH_ADMIN_SECRET</code> to reveal the refresh token for copying into Render Environment Variables. No tokens are stored on disk or logged.</p>
+      <input id="sec" type="password" placeholder="Enter GMAIL_OAUTH_ADMIN_SECRET" autocomplete="off" />
+      <button type="button" onclick="revealToken()">Reveal Refresh Token</button>
+      <pre id="out"></pre>
+    </div>
+  </div>
+  <script>
+    async function revealToken() {{
+      const s = document.getElementById('sec').value.trim();
+      const out = document.getElementById('out');
+      out.style.display = 'block';
+      out.textContent = 'Verifying admin secret...';
+      try {{
+        const res = await fetch('/api/auth/gmail/refresh-token', {{
+          method: 'POST',
+          headers: {{ 'X-Admin-Secret': s }}
+        }});
+        const data = await res.json();
+        out.textContent = res.ok
+          ? 'GMAIL_REFRESH_TOKEN=' + data.refresh_token
+          : (data.detail || 'Authorization failed');
+      }} catch (e) {{
+        out.textContent = 'Request failed';
+      }}
+    }}
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
+    )
+
+
+@router.post("/auth/gmail/refresh-token")
+def export_gmail_refresh_token(
+    x_admin_secret: Optional[str] = Header(default=None, alias="X-Admin-Secret"),
+    authorization: Optional[str] = Header(default=None),
+):
+    """Admin-only endpoint to read the in-memory OAuth refresh token for Render env setup."""
+    supplied = _extract_admin_secret(x_admin_secret, authorization, None)
+    verify_admin_secret(supplied)
+    token = get_cached_bootstrap_refresh_token()
+    return JSONResponse(
+        content={"env_var": "GMAIL_REFRESH_TOKEN", "refresh_token": token},
+        headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
+    )
+
+
+@router.post("/auth/gmail/test")
+def test_gmail_api_delivery():
+    """
+    Safe Gmail API diagnostic endpoint restricted strictly to agrotechai.official@gmail.com.
+    Enforces a 60-second cooldown and never exposes OAuth tokens or secrets.
+    """
+    return run_gmail_api_diagnostic_test(DATA_DIR)
 
 
 @router.post("/auth/register/request-otp")
