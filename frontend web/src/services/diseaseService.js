@@ -34,7 +34,7 @@ export async function diagnoseBySymptoms({ crop = '', description = '', language
       crop,
       description,
       language,
-    }, { timeout: 60000 })
+    }, { timeout: 105000 })
     return res.data
   } catch (error) {
     console.error('API call to /api/disease/diagnose-text failed:', error)

@@ -21,9 +21,11 @@ Strict guarantees:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
+import time
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -35,10 +37,15 @@ from config import (
     GEMINI_MODEL,
     HF_MODEL,
     HF_TOKEN,
+    OLLAMA_ALLOWED_MODELS,
     OLLAMA_API_KEY,
     OLLAMA_BASE_URL,
     OLLAMA_CUSTOM_MODEL,
     OLLAMA_ENABLED,
+    OLLAMA_EXPLICIT_CUSTOM_MODEL,
+    OLLAMA_EXPLICIT_MODEL,
+    OLLAMA_EXPLICIT_REASONING_MODEL,
+    OLLAMA_EXPLICIT_VISION_MODEL,
     OLLAMA_MODEL,
     OLLAMA_REASONING_MODEL,
     OLLAMA_VISION_MODEL,
@@ -167,10 +174,17 @@ def _get_runtime_keys() -> Dict[str, Any]:
     ollama_enabled = _env_bool("OLLAMA_ENABLED", OLLAMA_ENABLED)
     ollama_base_url = (_clean_env("OLLAMA_BASE_URL", OLLAMA_BASE_URL) or "http://127.0.0.1:11434").rstrip("/")
     ollama_api_key = _clean_env("OLLAMA_API_KEY", OLLAMA_API_KEY)
-    ollama_model = _clean_env("OLLAMA_MODEL", OLLAMA_MODEL) or "llama3.2:3b"
-    ollama_reasoning = _clean_env("OLLAMA_REASONING_MODEL", OLLAMA_REASONING_MODEL) or "llama3.1:8b"
-    ollama_vision = _clean_env("OLLAMA_VISION_MODEL", OLLAMA_VISION_MODEL) or "llava:7b"
-    ollama_custom = _clean_env("OLLAMA_CUSTOM_MODEL", OLLAMA_CUSTOM_MODEL) or "agrotech-farmer"
+    explicit_ollama_model = _clean_env("OLLAMA_MODEL", "")
+    explicit_ollama_reasoning = _clean_env("OLLAMA_REASONING_MODEL", "")
+    explicit_ollama_vision = _clean_env("OLLAMA_VISION_MODEL", "")
+    explicit_ollama_custom = _clean_env("OLLAMA_CUSTOM_MODEL", "")
+
+    ollama_model = explicit_ollama_model or "llama3.2:3b"
+    ollama_reasoning = explicit_ollama_reasoning or "llama3.1:8b"
+    ollama_vision = explicit_ollama_vision or "llava:7b"
+    ollama_custom = explicit_ollama_custom or "agrotech-farmer"
+    raw_allowed = _clean_env("OLLAMA_ALLOWED_MODELS", "")
+    ollama_allowed = [m.strip() for m in raw_allowed.split(",") if m.strip()]
 
     return {
         "gemini_key": gemini_key,
@@ -186,6 +200,11 @@ def _get_runtime_keys() -> Dict[str, Any]:
         "ollama_reasoning_model": ollama_reasoning,
         "ollama_vision_model": ollama_vision,
         "ollama_custom_model": ollama_custom,
+        "explicit_ollama_model": explicit_ollama_model,
+        "explicit_ollama_reasoning_model": explicit_ollama_reasoning,
+        "explicit_ollama_vision_model": explicit_ollama_vision,
+        "explicit_ollama_custom_model": explicit_ollama_custom,
+        "ollama_allowed_models": ollama_allowed,
     }
 
 
@@ -310,38 +329,128 @@ def _probe_ollama(keys: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         }
 
 
+def _ollama_mode(keys: Dict[str, Any]) -> Tuple[str, bool, str, bool]:
+    """Return `(mode, url_ok, url_err, is_local)` without making any network requests."""
+    if not keys["ollama_enabled"]:
+        return "disabled", False, "", False
+    url_ok, url_err, is_local = _validate_ollama_base_url(keys["ollama_base_url"])
+    if not url_ok:
+        return "invalid_config", False, url_err, False
+    return ("local" if is_local else "remote_serverless"), True, "", is_local
+
+
+def _remote_ollama_allowlist(keys: Dict[str, Any]) -> List[str]:
+    """
+    Explicit safe allowlist of Ollama models configured for a remote serverless worker.
+    Policy:
+    - Never injects fallback defaults when OLLAMA_MODEL / OLLAMA_REASONING_MODEL /
+      OLLAMA_VISION_MODEL are absent or blank.
+    - Includes only non-empty explicit role settings and OLLAMA_ALLOWED_MODELS entries.
+    - Keeps the reserved custom model (`agrotech-farmer` / OLLAMA_CUSTOM_MODEL) excluded
+      unless explicitly listed in OLLAMA_ALLOWED_MODELS.
+    """
+    custom_name = keys.get("ollama_custom_model", "agrotech-farmer").strip().lower()
+    explicit_allowed = [c.strip() for c in keys.get("ollama_allowed_models", []) if c and c.strip()]
+    ordered: List[str] = []
+
+    for candidate in (
+        keys.get("explicit_ollama_model", ""),
+        keys.get("explicit_ollama_reasoning_model", ""),
+        keys.get("explicit_ollama_vision_model", ""),
+    ):
+        c = (candidate or "").strip()
+        if not c:
+            continue
+        # Reserved custom model stays excluded unless explicitly listed in OLLAMA_ALLOWED_MODELS
+        if c.lower() in {custom_name, "agrotech-farmer"}:
+            continue
+        if c not in ordered:
+            ordered.append(c)
+
+    for c in explicit_allowed:
+        if c not in ordered:
+            ordered.append(c)
+    return ordered
+
+
 def get_ollama_health() -> Dict[str, Any]:
-    """Return safe, non-secret Ollama readiness metadata for /api/health."""
-    probe = _probe_ollama()
-    installed = probe["installed_models"]
+    """
+    Return non-waking Ollama readiness metadata for GET /api/health.
+    Strictly never makes outbound HTTP requests so Render health checks cannot wake a serverless GPU.
+    """
+    keys = _get_runtime_keys()
+    mode, url_ok, url_err, _ = _ollama_mode(keys)
+    is_remote = mode == "remote_serverless"
+    allowlist = (
+        _remote_ollama_allowlist(keys)
+        if is_remote
+        else [keys["ollama_model"], keys["ollama_reasoning_model"], keys["ollama_vision_model"]]
+        if mode == "local"
+        else []
+    )
+    custom_allowed = keys["ollama_custom_model"] in allowlist
+
+    if mode == "disabled":
+        status_text = "disabled"
+    elif mode == "invalid_config":
+        status_text = "invalid_config"
+    elif is_remote and not allowlist:
+        status_text = "not_configured"
+    else:
+        status_text = "ready_on_demand"
+
+    configured_flag = bool(keys["ollama_enabled"] and url_ok and (not is_remote or bool(allowlist)))
+    if is_remote:
+        default_model_val: Optional[str] = keys["explicit_ollama_model"] or None
+        reasoning_model_val: Optional[str] = keys["explicit_ollama_reasoning_model"] or None
+        vision_model_val: Optional[str] = keys["explicit_ollama_vision_model"] or None
+    else:
+        default_model_val = keys["ollama_model"] if mode == "local" else None
+        reasoning_model_val = keys["ollama_reasoning_model"] if mode == "local" else None
+        vision_model_val = keys["ollama_vision_model"] if mode == "local" else None
+
     return {
-        "enabled": probe["enabled"],
-        "reachable": probe["reachable"],
-        "available_models": installed,
+        "enabled": keys["ollama_enabled"],
+        "configured": configured_flag,
+        "mode": mode,
+        "status": status_text,
+        "probed": False,
+        "reachable": False,
+        "available_models": [],
+        "configured_models": allowlist,
         "roles": {
             "default_farming": {
-                "model": probe["default_model"],
-                "installed": bool(_match_ollama_tag(probe["default_model"], installed)),
+                "model": default_model_val,
+                "configured": bool(url_ok and default_model_val and default_model_val in allowlist),
+                "installed": False,
             },
             "detailed_reasoning": {
-                "model": probe["reasoning_model"],
-                "installed": bool(_match_ollama_tag(probe["reasoning_model"], installed)),
+                "model": reasoning_model_val,
+                "configured": bool(url_ok and reasoning_model_val and reasoning_model_val in allowlist),
+                "installed": False,
             },
             "crop_image_vision": {
-                "model": probe["vision_model"],
-                "installed": bool(_match_ollama_tag(probe["vision_model"], installed)),
+                "model": vision_model_val,
+                "configured": bool(url_ok and vision_model_val and vision_model_val in allowlist),
+                "installed": False,
             },
             "custom_finetuned": {
-                "model": probe["custom_model"],
-                "installed": bool(_match_ollama_tag(probe["custom_model"], installed)),
+                "model": keys["ollama_custom_model"],
+                "configured": bool(url_ok and custom_allowed),
+                "installed": False,
             },
         },
-        **({"error": probe["error"]} if probe["error"] else {}),
+        **({"error": url_err} if mode == "invalid_config" and url_err else {}),
     }
 
 
 def _provider_configured(provider: str, keys: Dict[str, Any], ollama_probe: Optional[Dict[str, Any]] = None) -> bool:
     if provider == "ollama":
+        mode, url_ok, _, _ = _ollama_mode(keys)
+        if mode == "remote_serverless":
+            return bool(url_ok and _remote_ollama_allowlist(keys))
+        if mode != "local":
+            return False
         probe = ollama_probe if ollama_probe is not None else _probe_ollama(keys)
         return bool(probe["enabled"] and probe["reachable"] and probe["installed_models"])
     if provider == "gemini":
@@ -354,10 +463,33 @@ def _provider_configured(provider: str, keys: Dict[str, Any], ollama_probe: Opti
 
 
 def get_ai_engine_status() -> Dict[str, Any]:
-    """Return real configured AI provider & model catalog (Ollama + cloud providers; never fakes unconfigured models)."""
+    """
+    Return configured AI provider & model catalog without waking sleeping remote GPU workers.
+    - Local Ollama (`127.0.0.1`/`localhost`) is probed locally for live availability.
+    - Remote serverless Ollama (`https://...`) reports its explicit safe allowlist as configured/on-demand
+      without probing or falsely marking unverified models as `available` or `reachable`.
+    """
     keys = _get_runtime_keys()
-    ollama_probe = _probe_ollama(keys)
+    mode, url_ok, url_err, _ = _ollama_mode(keys)
+
+    if mode == "local":
+        ollama_probe = _probe_ollama(keys)
+    else:
+        ollama_probe = {
+            "enabled": keys["ollama_enabled"],
+            "reachable": False,
+            "installed_models": [],
+            "default_model": keys["ollama_model"],
+            "reasoning_model": keys["ollama_reasoning_model"],
+            "vision_model": keys["ollama_vision_model"],
+            "custom_model": keys["ollama_custom_model"],
+            "auth_failed": False,
+            "url_invalid": mode == "invalid_config",
+            "error": url_err if mode == "invalid_config" else None,
+        }
+
     installed_ollama = ollama_probe["installed_models"]
+    remote_allowlist = _remote_ollama_allowlist(keys) if mode == "remote_serverless" else []
 
     default_gemini_id = f"gemini:{keys['gemini_model']}"
     default_openai_id = f"openai:{keys['openai_model']}"
@@ -367,96 +499,206 @@ def get_ai_engine_status() -> Dict[str, Any]:
     models: List[Dict[str, Any]] = []
 
     if keys["ollama_enabled"]:
-        role_defs = [
-            (
-                keys["ollama_custom_model"],
-                f"AgroTech Farmer ({keys['ollama_custom_model']})",
-                "Future custom-trained AgroTech Indian agriculture model.",
-                False,
-                False,
-                "Future custom model",
-            ),
-            (
-                keys["ollama_model"],
-                f"Llama 3.2 3B ({keys['ollama_model']})",
-                "Fast local Ollama model for normal farming questions.",
-                False,
-                True,
-                "Fast farming",
-            ),
-            (
-                keys["ollama_reasoning_model"],
-                f"Llama 3.1 8B ({keys['ollama_reasoning_model']})",
-                "Detailed agronomic reasoning, planning & comparisons.",
-                False,
-                False,
-                "Detailed reasoning",
-            ),
-            (
-                keys["ollama_vision_model"],
-                f"LLaVA 7B ({keys['ollama_vision_model']})",
-                "Crop leaf & farm image visual Q&A (local Ollama).",
-                True,
-                False,
-                "Crop image vision",
-            ),
-        ]
-        for raw_name, label, desc, vision, is_rec, _role_tag in role_defs:
-            matched_tag = _match_ollama_tag(raw_name, installed_ollama) if ollama_probe["reachable"] else None
-            effective_name = matched_tag or raw_name
-            mid = f"ollama:{effective_name}"
-            if mid in seen_ids:
-                continue
-            seen_ids.add(mid)
-            is_avail = bool(ollama_probe["reachable"] and matched_tag)
-            status_label = (
-                "Ready"
-                if is_avail
-                else "Ollama offline"
-                if not ollama_probe["reachable"]
-                else ("Not trained yet" if raw_name == keys["ollama_custom_model"] else "Not installed")
-            )
-            models.append(
-                {
-                    "id": mid,
-                    "provider": "ollama",
-                    "model": effective_name,
-                    "label": label,
-                    "description": desc,
-                    "supports_vision": vision,
-                    "supports_streaming": True,
-                    "available": is_avail,
-                    "recommended": is_rec or (raw_name == keys["ollama_custom_model"] and is_avail),
-                    "status_label": status_label,
-                }
-            )
+        if mode == "remote_serverless":
+            # Remotely advertise ONLY explicitly allowlisted models (never inject blank/unset role defaults),
+            # while keeping the reserved custom model disabled until explicitly listed in OLLAMA_ALLOWED_MODELS.
+            remote_role_defs = [
+                (
+                    keys["ollama_custom_model"],
+                    f"AgroTech Farmer ({keys['ollama_custom_model']})",
+                    "Future custom-trained AgroTech Indian agriculture model.",
+                    False,
+                    False,
+                ),
+            ]
+            if keys["explicit_ollama_model"] and keys["explicit_ollama_model"] in remote_allowlist:
+                remote_role_defs.append(
+                    (
+                        keys["explicit_ollama_model"],
+                        f"Llama 3.2 3B ({keys['explicit_ollama_model']})"
+                        if "llama3.2" in keys["explicit_ollama_model"].lower()
+                        else f"Ollama ({keys['explicit_ollama_model']})",
+                        "Fast Ollama model for normal farming questions.",
+                        _ollama_model_is_vision(keys["explicit_ollama_model"], keys),
+                        True,
+                    )
+                )
+            if keys["explicit_ollama_reasoning_model"] and keys["explicit_ollama_reasoning_model"] in remote_allowlist:
+                remote_role_defs.append(
+                    (
+                        keys["explicit_ollama_reasoning_model"],
+                        f"Llama 3.1 8B ({keys['explicit_ollama_reasoning_model']})"
+                        if "llama3.1" in keys["explicit_ollama_reasoning_model"].lower()
+                        else f"Ollama ({keys['explicit_ollama_reasoning_model']})",
+                        "Detailed agronomic reasoning, planning & comparisons.",
+                        _ollama_model_is_vision(keys["explicit_ollama_reasoning_model"], keys),
+                        False,
+                    )
+                )
+            if keys["explicit_ollama_vision_model"] and keys["explicit_ollama_vision_model"] in remote_allowlist:
+                remote_role_defs.append(
+                    (
+                        keys["explicit_ollama_vision_model"],
+                        f"LLaVA 7B ({keys['explicit_ollama_vision_model']})"
+                        if "llava" in keys["explicit_ollama_vision_model"].lower()
+                        else f"Ollama Vision ({keys['explicit_ollama_vision_model']})",
+                        "Crop leaf & farm image visual Q&A (Ollama).",
+                        True,
+                        False,
+                    )
+                )
 
-        # Include any extra installed local Ollama models automatically
-        for inst_name in installed_ollama:
-            mid = f"ollama:{inst_name}"
-            if mid not in seen_ids:
+            for raw_name, label, desc, vision, is_rec in remote_role_defs:
+                on_demand = raw_name in remote_allowlist
+                mid = f"ollama:{raw_name}"
+                if mid in seen_ids:
+                    continue
                 seen_ids.add(mid)
-                is_vis = "llava" in inst_name.lower() or "vision" in inst_name.lower() or "vl" in inst_name.lower()
                 models.append(
                     {
                         "id": mid,
                         "provider": "ollama",
-                        "model": inst_name,
-                        "label": f"Ollama ({inst_name})",
-                        "description": "Locally installed Ollama model.",
-                        "supports_vision": is_vis,
+                        "model": raw_name,
+                        "label": label,
+                        "description": desc,
+                        "supports_vision": vision,
                         "supports_streaming": True,
-                        "available": True,
-                        "recommended": False,
-                        "status_label": "Ready",
+                        "configured": on_demand,
+                        "available": False,
+                        "reachable": False,
+                        "on_demand": on_demand,
+                        "recommended": (is_rec and on_demand) or (raw_name == keys["ollama_custom_model"] and on_demand),
+                        "status_label": "On-demand" if on_demand else "Not configured",
                     }
                 )
 
+            for extra_name in remote_allowlist:
+                mid = f"ollama:{extra_name}"
+                if mid not in seen_ids:
+                    seen_ids.add(mid)
+                    is_vis = _ollama_model_is_vision(extra_name, keys)
+                    models.append(
+                        {
+                            "id": mid,
+                            "provider": "ollama",
+                            "model": extra_name,
+                            "label": f"Ollama ({extra_name})",
+                            "description": "Allowlisted serverless Ollama model (on-demand).",
+                            "supports_vision": is_vis,
+                            "supports_streaming": True,
+                            "configured": True,
+                            "available": False,
+                            "reachable": False,
+                            "on_demand": True,
+                            "recommended": False,
+                            "status_label": "On-demand",
+                        }
+                    )
+        else:
+            local_role_defs = [
+                (
+                    keys["ollama_custom_model"],
+                    f"AgroTech Farmer ({keys['ollama_custom_model']})",
+                    "Future custom-trained AgroTech Indian agriculture model.",
+                    False,
+                    False,
+                ),
+                (
+                    keys["ollama_model"],
+                    f"Llama 3.2 3B ({keys['ollama_model']})",
+                    "Fast Ollama model for normal farming questions.",
+                    False,
+                    True,
+                ),
+                (
+                    keys["ollama_reasoning_model"],
+                    f"Llama 3.1 8B ({keys['ollama_reasoning_model']})",
+                    "Detailed agronomic reasoning, planning & comparisons.",
+                    False,
+                    False,
+                ),
+                (
+                    keys["ollama_vision_model"],
+                    f"LLaVA 7B ({keys['ollama_vision_model']})",
+                    "Crop leaf & farm image visual Q&A (Ollama).",
+                    True,
+                    False,
+                ),
+            ]
+            for raw_name, label, desc, vision, is_rec in local_role_defs:
+                if mode == "local":
+                    matched_tag = _match_ollama_tag(raw_name, installed_ollama) if ollama_probe["reachable"] else None
+                    effective_name = matched_tag or raw_name
+                    is_avail = bool(ollama_probe["reachable"] and matched_tag)
+                    is_reachable = is_avail
+                    status_label = (
+                        "Ready"
+                        if is_avail
+                        else "Ollama offline"
+                        if not ollama_probe["reachable"]
+                        else ("Not trained yet" if raw_name == keys["ollama_custom_model"] else "Not installed")
+                    )
+                else:
+                    effective_name = raw_name
+                    is_avail = False
+                    is_reachable = False
+                    status_label = "Unsafe URL"
+
+                mid = f"ollama:{effective_name}"
+                if mid in seen_ids:
+                    continue
+                seen_ids.add(mid)
+                models.append(
+                    {
+                        "id": mid,
+                        "provider": "ollama",
+                        "model": effective_name,
+                        "label": label,
+                        "description": desc,
+                        "supports_vision": vision,
+                        "supports_streaming": True,
+                        "configured": bool(url_ok and (raw_name != keys["ollama_custom_model"] or is_avail)),
+                        "available": is_avail,
+                        "reachable": is_reachable,
+                        "on_demand": False,
+                        "recommended": is_rec or (raw_name == keys["ollama_custom_model"] and is_avail),
+                        "status_label": status_label,
+                    }
+                )
+
+            # Include any extra installed local Ollama models automatically (local mode only)
+            for inst_name in installed_ollama:
+                mid = f"ollama:{inst_name}"
+                if mid not in seen_ids:
+                    seen_ids.add(mid)
+                    is_vis = _ollama_model_is_vision(inst_name, keys)
+                    models.append(
+                        {
+                            "id": mid,
+                            "provider": "ollama",
+                            "model": inst_name,
+                            "label": f"Ollama ({inst_name})",
+                            "description": "Locally installed Ollama model.",
+                            "supports_vision": is_vis,
+                            "supports_streaming": True,
+                            "configured": True,
+                            "available": True,
+                            "reachable": True,
+                            "on_demand": False,
+                            "recommended": False,
+                            "status_label": "Ready",
+                        }
+                    )
+
     for entry in MODEL_CATALOG:
         item = dict(entry)
-        item["available"] = _provider_configured(entry["provider"], keys, ollama_probe)
+        avail = _provider_configured(entry["provider"], keys, ollama_probe)
+        item["configured"] = avail
+        item["available"] = avail
+        item["reachable"] = avail
+        item["on_demand"] = False
         item["recommended"] = item["id"] in (default_gemini_id, default_openai_id, default_hf_id)
-        item["status_label"] = "Ready" if item["available"] else "Key missing"
+        item["status_label"] = "Ready" if avail else "Key missing"
         seen_ids.add(item["id"])
         models.append(item)
 
@@ -478,18 +720,21 @@ def get_ai_engine_status() -> Dict[str, Any]:
                     "description": f"Configured {prov.title()} model from server environment.",
                     "supports_vision": vision,
                     "supports_streaming": True,
+                    "configured": avail,
                     "available": avail,
+                    "reachable": avail,
+                    "on_demand": False,
                     "recommended": True,
                     "status_label": "Ready" if avail else "Key missing",
                 }
             )
 
     available_models = [m for m in models if m["available"]]
+    selectable_models = [m for m in models if m["available"] or m.get("on_demand")]
 
-    # Active default selection: prefer custom/default Ollama when enabled & reachable locally, else cloud
     active_default: Optional[str] = None
     active_provider: Optional[str] = None
-    if keys["ollama_enabled"] and ollama_probe["reachable"] and installed_ollama:
+    if mode == "local" and ollama_probe["reachable"] and installed_ollama:
         preferred_tag = (
             _match_ollama_tag(keys["ollama_custom_model"], installed_ollama)
             or _match_ollama_tag(keys["ollama_model"], installed_ollama)
@@ -499,6 +744,16 @@ def get_ai_engine_status() -> Dict[str, Any]:
         if preferred_tag:
             active_default = f"ollama:{preferred_tag}"
             active_provider = "ollama"
+    elif mode == "remote_serverless" and remote_allowlist:
+        preferred_remote = (
+            keys["ollama_custom_model"]
+            if keys["ollama_custom_model"] in remote_allowlist
+            else keys["explicit_ollama_model"]
+            if keys["explicit_ollama_model"] in remote_allowlist
+            else remote_allowlist[0]
+        )
+        active_default = f"ollama:{preferred_remote}"
+        active_provider = "ollama"
 
     if not active_default:
         active_default = (
@@ -521,20 +776,67 @@ def get_ai_engine_status() -> Dict[str, Any]:
         )
 
     return {
-        "configured": len(available_models) > 0,
+        "configured": len(selectable_models) > 0,
         "active_primary_provider": active_provider,
         "active_default_model": active_default,
         "ollama_models": installed_ollama,
         "providers": {
             "ollama": {
                 "enabled": keys["ollama_enabled"],
-                "configured": _provider_configured("ollama", keys, ollama_probe),
+                "configured": bool(keys["ollama_enabled"] and url_ok and (mode != "remote_serverless" or bool(remote_allowlist))),
+                "mode": mode,
+                "status": (
+                    "ready_on_demand"
+                    if (mode == "remote_serverless" and remote_allowlist)
+                    else "not_configured"
+                    if mode == "remote_serverless"
+                    else ("ready" if ollama_probe["reachable"] else mode)
+                ),
+                "probed": mode == "local",
                 "reachable": ollama_probe["reachable"],
-                "default_model": keys["ollama_model"],
-                "reasoning_model": keys["ollama_reasoning_model"],
-                "vision_model": keys["ollama_vision_model"],
+                "ready_on_demand": bool(mode == "remote_serverless" and remote_allowlist),
+                "default_model": (keys["explicit_ollama_model"] or None) if mode == "remote_serverless" else keys["ollama_model"],
+                "reasoning_model": (keys["explicit_ollama_reasoning_model"] or None) if mode == "remote_serverless" else keys["ollama_reasoning_model"],
+                "vision_model": (keys["explicit_ollama_vision_model"] or None) if mode == "remote_serverless" else keys["ollama_vision_model"],
                 "custom_model": keys["ollama_custom_model"],
+                "configured_models": remote_allowlist if mode == "remote_serverless" else (
+                    [keys["ollama_model"], keys["ollama_reasoning_model"], keys["ollama_vision_model"]] if mode == "local" else []
+                ),
                 "installed_models": installed_ollama,
+                "roles": (
+                    {
+                        "default_farming": {
+                            "model": keys["explicit_ollama_model"] or None,
+                            "configured": bool(keys["explicit_ollama_model"] and keys["explicit_ollama_model"] in remote_allowlist),
+                            "available": False,
+                            "on_demand": bool(keys["explicit_ollama_model"] and keys["explicit_ollama_model"] in remote_allowlist),
+                            "status": "on_demand" if (keys["explicit_ollama_model"] and keys["explicit_ollama_model"] in remote_allowlist) else "not_configured",
+                        },
+                        "detailed_reasoning": {
+                            "model": keys["explicit_ollama_reasoning_model"] or None,
+                            "configured": bool(keys["explicit_ollama_reasoning_model"] and keys["explicit_ollama_reasoning_model"] in remote_allowlist),
+                            "available": False,
+                            "on_demand": bool(keys["explicit_ollama_reasoning_model"] and keys["explicit_ollama_reasoning_model"] in remote_allowlist),
+                            "status": "on_demand" if (keys["explicit_ollama_reasoning_model"] and keys["explicit_ollama_reasoning_model"] in remote_allowlist) else "not_configured",
+                        },
+                        "crop_image_vision": {
+                            "model": keys["explicit_ollama_vision_model"] or None,
+                            "configured": bool(keys["explicit_ollama_vision_model"] and keys["explicit_ollama_vision_model"] in remote_allowlist),
+                            "available": False,
+                            "on_demand": bool(keys["explicit_ollama_vision_model"] and keys["explicit_ollama_vision_model"] in remote_allowlist),
+                            "status": "on_demand" if (keys["explicit_ollama_vision_model"] and keys["explicit_ollama_vision_model"] in remote_allowlist) else "not_configured",
+                        },
+                        "custom_finetuned": {
+                            "model": keys["ollama_custom_model"],
+                            "configured": keys["ollama_custom_model"] in remote_allowlist,
+                            "available": False,
+                            "on_demand": keys["ollama_custom_model"] in remote_allowlist,
+                            "status": "on_demand" if keys["ollama_custom_model"] in remote_allowlist else "not_configured",
+                        },
+                    }
+                    if mode == "remote_serverless"
+                    else {}
+                ),
                 **({"error": ollama_probe["error"]} if ollama_probe["error"] else {}),
             },
             "gemini": {"configured": bool(keys["gemini_key"]), "default_model": keys["gemini_model"]},
@@ -543,23 +845,87 @@ def get_ai_engine_status() -> Dict[str, Any]:
         },
         "models": models,
         "available_models": available_models,
+        "selectable_models": selectable_models,
     }
 
 
 def _ollama_model_is_vision(model_name: str, keys: Dict[str, Any]) -> bool:
     low = model_name.lower()
-    vis_base = keys["ollama_vision_model"].split(":", 1)[0].lower()
-    return vis_base in low or "llava" in low or "vision" in low or "-vl" in low
+    exp_vis = (keys.get("explicit_ollama_vision_model") or "").strip()
+    if exp_vis and low == exp_vis.lower():
+        return True
+    return "llava" in low or "vision" in low or "-vl" in low
+
+
+REMOTE_OLLAMA_CONNECT_TIMEOUT = 15.0
+REMOTE_OLLAMA_READ_TIMEOUT = 75.0
+REMOTE_OLLAMA_WRITE_TIMEOUT = 10.0
+REMOTE_OLLAMA_POOL_TIMEOUT = 5.0
+REMOTE_OLLAMA_RETRY_DELAY = 1.5
+REMOTE_OLLAMA_PRE_STREAM_BUDGET = 90.0
+REMOTE_OLLAMA_NON_STREAM_BUDGET = 90.0
+REMOTE_OLLAMA_MIN_RETRY_REMAINING = 20.0
+
+
+def resolve_disease_text_model(requested_model: Optional[str] = None) -> Optional[str]:
+    """
+    Determine model routing for POST /api/disease/diagnose-text without probing remote workers.
+    - Explicit requested_model is preserved as-is (strictly enforced downstream, no Gemini fallback).
+    - In remote_serverless mode, prefers an explicit allowlisted text Ollama model (agrotech-farmer,
+      OLLAMA_MODEL, or OLLAMA_REASONING_MODEL) so text diagnosis uses serverless Ollama directly
+      instead of silently falling back to Gemini, while never waking a vision-only worker.
+    - In disabled or local mode, preserves existing automatic provider selection (`None`).
+    """
+    if requested_model and requested_model.strip():
+        return requested_model.strip()
+
+    keys = _get_runtime_keys()
+    mode, url_ok, _, _ = _ollama_mode(keys)
+    if mode != "remote_serverless" or not url_ok:
+        return None
+
+    remote_allowlist = _remote_ollama_allowlist(keys)
+    if not remote_allowlist:
+        return None
+
+    text_candidates = [
+        c for c in remote_allowlist if not _ollama_model_is_vision(c, keys)
+    ]
+    if not text_candidates:
+        return None
+
+    for preferred in (
+        keys.get("ollama_custom_model", ""),
+        keys.get("explicit_ollama_model", ""),
+        keys.get("explicit_ollama_reasoning_model", ""),
+    ):
+        if preferred and preferred in text_candidates:
+            return f"ollama:{preferred}"
+    return f"ollama:{text_candidates[0]}"
 
 
 def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool = False) -> List[Tuple[str, str]]:
     """Build ordered (provider, model_name) execution list with strict model allowlisting."""
     keys = _get_runtime_keys()
-    ollama_probe = _probe_ollama(keys) if keys["ollama_enabled"] else {"enabled": False, "reachable": False, "installed_models": [], "error": None}
+    mode, url_ok, url_err, _ = _ollama_mode(keys)
+
+    if mode == "local":
+        ollama_probe = _probe_ollama(keys)
+    else:
+        ollama_probe = {
+            "enabled": keys["ollama_enabled"],
+            "reachable": False,
+            "installed_models": [],
+            "auth_failed": False,
+            "url_invalid": mode == "invalid_config",
+            "error": url_err if mode == "invalid_config" else None,
+        }
+
     installed_ollama = ollama_probe["installed_models"]
+    remote_allowlist = _remote_ollama_allowlist(keys) if mode == "remote_serverless" else []
 
     configured_defaults: List[Tuple[str, str]] = []
-    if keys["ollama_enabled"] and ollama_probe["reachable"] and installed_ollama:
+    if mode == "local" and ollama_probe["reachable"] and installed_ollama:
         if needs_vision:
             vis_tag = _match_ollama_tag(keys["ollama_vision_model"], installed_ollama, allow_family_prefix=False)
             if vis_tag:
@@ -573,6 +939,23 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
                 matched = _match_ollama_tag(candidate, installed_ollama, allow_family_prefix=False)
                 if matched and ("ollama", matched) not in configured_defaults:
                     configured_defaults.append(("ollama", matched))
+    elif mode == "remote_serverless" and remote_allowlist:
+        if needs_vision:
+            for candidate in remote_allowlist:
+                if _ollama_model_is_vision(candidate, keys):
+                    configured_defaults.append(("ollama", candidate))
+                    break
+        else:
+            ordered_remote: List[str] = []
+            if keys["ollama_custom_model"] in remote_allowlist:
+                ordered_remote.append(keys["ollama_custom_model"])
+            exp_def = keys.get("explicit_ollama_model", "")
+            if exp_def and exp_def in remote_allowlist and exp_def not in ordered_remote:
+                ordered_remote.append(exp_def)
+            if not ordered_remote:
+                ordered_remote.append(remote_allowlist[0])
+            for candidate in ordered_remote:
+                configured_defaults.append(("ollama", candidate))
 
     if keys["gemini_key"]:
         for g_mod in (keys["gemini_model"], "gemini-2.5-flash", "gemini-2.0-flash"):
@@ -607,6 +990,7 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
             keys["ollama_vision_model"].lower(),
             keys["ollama_custom_model"].lower(),
             *{m.lower() for m in installed_ollama},
+            *{m.lower() for m in remote_allowlist},
         }
         if ":" in raw and raw.split(":", 1)[0].lower() in {"ollama", "gemini", "openai", "huggingface"}:
             req_provider, req_name = raw.split(":", 1)
@@ -614,7 +998,11 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
             req_name = req_name.strip()
         else:
             lower = raw.lower()
-            if lower in known_ollama_names or _match_ollama_tag(raw, installed_ollama, allow_family_prefix=False):
+            if (
+                lower in known_ollama_names
+                or _match_ollama_tag(raw, installed_ollama, allow_family_prefix=False)
+                or _match_ollama_tag(raw, remote_allowlist, allow_family_prefix=False)
+            ):
                 req_provider = "ollama"
             elif raw in approved_cloud["gemini"]:
                 req_provider = "gemini"
@@ -633,18 +1021,37 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
         if req_provider == "ollama":
             if not keys["ollama_enabled"]:
                 raise AIProviderError(
-                    "Local Ollama is disabled on this server. Enable OLLAMA_ENABLED=true locally or select a configured cloud model.",
+                    "Ollama is disabled on this server. Enable OLLAMA_ENABLED=true or select a configured cloud model.",
                     code="MODEL_UNAVAILABLE",
                     status_code=503,
                     provider="ollama",
                 )
-            if ollama_probe.get("url_invalid"):
+            if ollama_probe.get("url_invalid") or not url_ok:
                 raise AIProviderError(
                     ollama_probe.get("error") or "Invalid OLLAMA_BASE_URL configuration.",
                     code="UNSAFE_OLLAMA_URL",
                     status_code=503,
                     provider="ollama",
                 )
+            if mode == "remote_serverless":
+                matched_remote = _match_ollama_tag(req_name, remote_allowlist, allow_family_prefix=False)
+                if not matched_remote:
+                    raise AIProviderError(
+                        f"Ollama model '{req_name}' is not in the active serverless model allowlist.",
+                        code="MODEL_UNAVAILABLE",
+                        status_code=503,
+                        provider="ollama",
+                    )
+                if needs_vision and not _ollama_model_is_vision(matched_remote, keys):
+                    raise AIProviderError(
+                        f"Selected model '{matched_remote}' does not support crop images. "
+                        f"Please select '{keys['ollama_vision_model']}' or a vision-capable model.",
+                        code="MODEL_UNAVAILABLE",
+                        status_code=503,
+                        provider="ollama",
+                    )
+                return [("ollama", matched_remote)]
+
             if ollama_probe.get("auth_failed"):
                 raise AIProviderError(
                     ollama_probe.get("error") or "Ollama server authentication failed. Check OLLAMA_API_KEY.",
@@ -854,6 +1261,7 @@ async def _stream_gemini(
     history: List[Dict[str, str]],
     image_attachments: Optional[List[Dict[str, Any]]],
     temperature: float,
+    max_tokens: Optional[int] = None,
 ) -> AsyncIterator[str]:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
     payload = {
@@ -861,7 +1269,7 @@ async def _stream_gemini(
         "contents": _gemini_contents(user_prompt, history, image_attachments),
         "generationConfig": {
             "temperature": temperature,
-            "maxOutputTokens": 2048,
+            "maxOutputTokens": max_tokens or 2048,
         },
     }
     try:
@@ -912,6 +1320,8 @@ async def _stream_ollama(
     image_attachments: Optional[List[Dict[str, Any]]],
     temperature: float,
     api_key: str = "",
+    max_tokens: Optional[int] = None,
+    total_budget_seconds: Optional[float] = None,
 ) -> AsyncIterator[str]:
     url_ok, url_err, is_local = _validate_ollama_base_url(base_url)
     if not url_ok:
@@ -939,74 +1349,181 @@ async def _stream_ollama(
         "stream": True,
         "options": {
             "temperature": temperature,
-            "num_predict": 1600,
+            "num_predict": max_tokens or 1600,
         },
     }
-    timeout = httpx.Timeout(90.0, connect=5.0 if is_local else 10.0)
     headers = _build_ollama_headers(api_key, content_type_json=True)
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            async with client.stream(
-                "POST",
-                f"{base_url.rstrip('/')}/api/chat",
-                headers=headers,
-                json=payload,
-            ) as response:
-                if response.status_code == 404:
-                    raise AIProviderError(
-                        f"Ollama model '{model}' was not found on the server. Check installed models with `ollama list`.",
-                        code="MODEL_NOT_FOUND",
-                        status_code=503,
-                        provider="ollama",
-                    )
-                if response.status_code != 200:
-                    body = (await response.aread()).decode("utf-8", errors="replace")
-                    raise _classify_http_status("ollama", response.status_code, body)
+    max_attempts = 1 if is_local else 2
+    started_at = time.monotonic()
+    total_deadline = (started_at + total_budget_seconds) if (total_budget_seconds is not None and total_budget_seconds > 0) else None
+    pre_stream_limit = (
+        min(REMOTE_OLLAMA_PRE_STREAM_BUDGET, total_budget_seconds)
+        if total_budget_seconds is not None
+        else REMOTE_OLLAMA_PRE_STREAM_BUDGET
+    )
 
-                async for line in response.aiter_lines():
-                    stripped = line.strip()
-                    if not stripped:
-                        continue
-                    try:
-                        chunk = json.loads(stripped)
-                    except json.JSONDecodeError:
-                        continue
-                    if chunk.get("error"):
+    for attempt in range(max_attempts):
+        emitted_any = False
+        if is_local and total_deadline is None:
+            timeout = httpx.Timeout(connect=5.0, read=90.0, write=10.0, pool=5.0)
+        elif is_local:
+            remaining = total_deadline - time.monotonic()
+            if remaining <= 0:
+                raise AIProviderError(
+                    f"Ollama model '{model}' exceeded the maximum request deadline.",
+                    code="TIMEOUT",
+                    status_code=504,
+                    provider="ollama",
+                )
+            timeout = httpx.Timeout(connect=min(5.0, remaining), read=min(90.0, remaining), write=min(10.0, remaining), pool=5.0)
+        else:
+            remaining = pre_stream_limit - (time.monotonic() - started_at)
+            if remaining <= 0 or (attempt > 0 and remaining < 5.0):
+                raise AIProviderError(
+                    "Serverless Ollama worker timed out before responding. Please retry in a moment.",
+                    code="TIMEOUT",
+                    status_code=504,
+                    provider="ollama",
+                )
+            timeout = httpx.Timeout(
+                connect=min(REMOTE_OLLAMA_CONNECT_TIMEOUT, remaining),
+                read=min(REMOTE_OLLAMA_READ_TIMEOUT, remaining),
+                write=min(REMOTE_OLLAMA_WRITE_TIMEOUT, remaining),
+                pool=REMOTE_OLLAMA_POOL_TIMEOUT,
+            )
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream(
+                    "POST",
+                    f"{base_url.rstrip('/')}/api/chat",
+                    headers=headers,
+                    json=payload,
+                ) as response:
+                    if response.status_code == 404:
                         raise AIProviderError(
-                            f"Ollama error: {str(chunk['error'])[:180]}",
-                            code="PROVIDER_ERROR",
-                            status_code=502,
+                            f"Ollama model '{model}' was not found on the server. Check installed models with `ollama list`.",
+                            code="MODEL_NOT_FOUND",
+                            status_code=503,
                             provider="ollama",
                         )
-                    msg = chunk.get("message") or {}
-                    content_piece = msg.get("content")
-                    if content_piece:
-                        yield str(content_piece)
-                    if chunk.get("done"):
-                        break
-    except AIProviderError:
-        raise
-    except httpx.TimeoutException as exc:
-        raise AIProviderError(
-            f"Ollama model '{model}' timed out while generating a response.",
-            code="TIMEOUT",
-            status_code=504,
-            provider="ollama",
-        ) from exc
-    except httpx.ConnectError as exc:
-        raise AIProviderError(
-            "Local Ollama service is offline or unreachable. Start Ollama and retry.",
-            code="OLLAMA_OFFLINE",
-            status_code=503,
-            provider="ollama",
-        ) from exc
-    except httpx.HTTPError as exc:
-        raise AIProviderError(
-            f"Could not connect to Ollama API ({type(exc).__name__}).",
-            code="NETWORK_ERROR",
-            status_code=502,
-            provider="ollama",
-        ) from exc
+                    if response.status_code in (401, 403):
+                        body = (await response.aread()).decode("utf-8", errors="replace")
+                        raise _classify_http_status("ollama", response.status_code, body)
+                    if response.status_code in (429, 502, 503):
+                        body = (await response.aread()).decode("utf-8", errors="replace")
+                        budget_left = pre_stream_limit - (time.monotonic() - started_at) - REMOTE_OLLAMA_RETRY_DELAY
+                        if (
+                            not is_local
+                            and not emitted_any
+                            and attempt + 1 < max_attempts
+                            and budget_left >= REMOTE_OLLAMA_MIN_RETRY_REMAINING
+                        ):
+                            logger.warning(
+                                "Remote Ollama returned HTTP %d before streaming (attempt %d/%d); retrying once.",
+                                response.status_code,
+                                attempt + 1,
+                                max_attempts,
+                            )
+                            await asyncio.sleep(REMOTE_OLLAMA_RETRY_DELAY)
+                            continue
+                        if response.status_code == 429:
+                            raise _classify_http_status("ollama", response.status_code, body)
+                        raise AIProviderError(
+                            "Serverless Ollama worker is currently busy or unavailable while starting up. Please try again in a few moments.",
+                            code="WORKER_UNAVAILABLE",
+                            status_code=503,
+                            provider="ollama",
+                        )
+                    if response.status_code != 200:
+                        body = (await response.aread()).decode("utf-8", errors="replace")
+                        raise _classify_http_status("ollama", response.status_code, body)
+
+                    async for line in response.aiter_lines():
+                        if total_deadline is not None and time.monotonic() >= total_deadline:
+                            raise AIProviderError(
+                                f"Ollama model '{model}' exceeded the maximum total generation time. Please try a shorter query or streaming mode.",
+                                code="TIMEOUT",
+                                status_code=504,
+                                provider="ollama",
+                            )
+                        stripped = line.strip()
+                        if not stripped:
+                            continue
+                        try:
+                            chunk = json.loads(stripped)
+                        except json.JSONDecodeError:
+                            continue
+                        if chunk.get("error"):
+                            raise AIProviderError(
+                                f"Ollama error: {str(chunk['error'])[:180]}",
+                                code="PROVIDER_ERROR",
+                                status_code=502,
+                                provider="ollama",
+                            )
+                        msg = chunk.get("message") or {}
+                        content_piece = msg.get("content")
+                        if content_piece:
+                            emitted_any = True
+                            yield str(content_piece)
+                        if chunk.get("done"):
+                            break
+                    return
+        except AIProviderError:
+            raise
+        except httpx.ConnectTimeout as exc:
+            budget_left = pre_stream_limit - (time.monotonic() - started_at) - REMOTE_OLLAMA_RETRY_DELAY
+            if (
+                not is_local
+                and not emitted_any
+                and attempt + 1 < max_attempts
+                and budget_left >= REMOTE_OLLAMA_MIN_RETRY_REMAINING
+            ):
+                logger.warning("Remote Ollama connect timeout (attempt %d/%d); retrying once.", attempt + 1, max_attempts)
+                await asyncio.sleep(REMOTE_OLLAMA_RETRY_DELAY)
+                continue
+            raise AIProviderError(
+                "Local Ollama service is offline or timed out connecting."
+                if is_local
+                else "Serverless Ollama worker timed out while waking up. Please retry in a moment.",
+                code="TIMEOUT",
+                status_code=504,
+                provider="ollama",
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise AIProviderError(
+                f"Ollama model '{model}' timed out while generating a response."
+                if is_local
+                else f"Serverless Ollama model '{model}' timed out during cold start or generation. Please try again.",
+                code="TIMEOUT",
+                status_code=504,
+                provider="ollama",
+            ) from exc
+        except httpx.ConnectError as exc:
+            budget_left = pre_stream_limit - (time.monotonic() - started_at) - REMOTE_OLLAMA_RETRY_DELAY
+            if (
+                not is_local
+                and not emitted_any
+                and attempt + 1 < max_attempts
+                and budget_left >= REMOTE_OLLAMA_MIN_RETRY_REMAINING
+            ):
+                logger.warning("Remote Ollama connect error (attempt %d/%d); retrying once.", attempt + 1, max_attempts)
+                await asyncio.sleep(REMOTE_OLLAMA_RETRY_DELAY)
+                continue
+            raise AIProviderError(
+                "Local Ollama service is offline or unreachable. Start Ollama and retry."
+                if is_local
+                else "Serverless Ollama worker is currently unavailable or still starting up. Please try again shortly.",
+                code="OLLAMA_OFFLINE",
+                status_code=503,
+                provider="ollama",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise AIProviderError(
+                f"Could not connect to Ollama API ({type(exc).__name__}).",
+                code="NETWORK_ERROR",
+                status_code=502,
+                provider="ollama",
+            ) from exc
 
 
 async def _stream_openai_compatible(
@@ -1019,13 +1536,14 @@ async def _stream_openai_compatible(
     history: List[Dict[str, str]],
     image_attachments: Optional[List[Dict[str, Any]]],
     temperature: float,
+    max_tokens: Optional[int] = None,
 ) -> AsyncIterator[str]:
     payload = {
         "model": model,
         "messages": _openai_messages(system_prompt, user_prompt, history, image_attachments if provider == "openai" else None),
         "stream": True,
         "temperature": temperature,
-        "max_tokens": 1600,
+        "max_tokens": max_tokens or 1600,
     }
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
@@ -1072,6 +1590,8 @@ async def stream_ai_completion(
     requested_model: Optional[str] = None,
     image_attachments: Optional[List[Dict[str, Any]]] = None,
     temperature: float = 0.35,
+    max_tokens: Optional[int] = None,
+    total_budget_seconds: Optional[float] = None,
 ) -> AsyncIterator[Dict[str, str]]:
     """
     Stream chunks `{delta, provider, model, model_id}` from the selected/best configured provider,
@@ -1081,11 +1601,25 @@ async def stream_ai_completion(
     needs_vision = bool(image_attachments)
     chain = _resolve_provider_chain(requested_model, needs_vision=needs_vision)
 
+    started_at = time.monotonic()
+    hard_deadline = (started_at + total_budget_seconds) if (total_budget_seconds is not None and total_budget_seconds > 0) else None
     last_error: Optional[AIProviderError] = None
     failed_auth_providers = set()
     for idx, (provider, model_name) in enumerate(chain):
         if provider in failed_auth_providers:
             continue
+        remaining_budget: Optional[float] = None
+        if hard_deadline is not None:
+            remaining_budget = hard_deadline - time.monotonic()
+            if remaining_budget <= 0:
+                if last_error is not None:
+                    raise last_error
+                raise AIProviderError(
+                    "AI request exceeded the maximum total generation time. Please try again.",
+                    code="TIMEOUT",
+                    status_code=504,
+                    provider=provider,
+                )
         logger.info("AI completion attempt %d/%d | provider=%s model=%s", idx + 1, len(chain), provider, model_name)
         emitted_any = False
         try:
@@ -1099,10 +1633,19 @@ async def stream_ai_completion(
                     image_attachments,
                     temperature,
                     api_key=keys["ollama_api_key"],
+                    max_tokens=max_tokens,
+                    total_budget_seconds=remaining_budget,
                 )
             elif provider == "gemini":
                 gen = _stream_gemini(
-                    keys["gemini_key"], model_name, system_prompt, user_prompt, history, image_attachments, temperature
+                    keys["gemini_key"],
+                    model_name,
+                    system_prompt,
+                    user_prompt,
+                    history,
+                    image_attachments,
+                    temperature,
+                    max_tokens=max_tokens,
                 )
             elif provider == "openai":
                 gen = _stream_openai_compatible(
@@ -1115,6 +1658,7 @@ async def stream_ai_completion(
                     history,
                     image_attachments,
                     temperature,
+                    max_tokens=max_tokens,
                 )
             else:
                 gen = _stream_openai_compatible(
@@ -1127,9 +1671,17 @@ async def stream_ai_completion(
                     history,
                     None,
                     temperature,
+                    max_tokens=max_tokens,
                 )
 
             async for delta in gen:
+                if hard_deadline is not None and time.monotonic() >= hard_deadline:
+                    raise AIProviderError(
+                        "AI request exceeded the maximum total generation time before completing.",
+                        code="TIMEOUT",
+                        status_code=504,
+                        provider=provider,
+                    )
                 emitted_any = True
                 yield {
                     "delta": delta,
@@ -1156,8 +1708,8 @@ async def stream_ai_completion(
                 exc.code,
                 exc.status_code,
             )
-            if emitted_any:
-                # Stream already started to client; do not splice two different providers mid-answer
+            if emitted_any or exc.code == "TIMEOUT":
+                # Never splice providers mid-answer or fall back after hitting total budget timeout
                 raise exc
             if exc.code == "AUTH_ERROR":
                 failed_auth_providers.add(provider)
@@ -1175,32 +1727,64 @@ async def generate_ai_completion(
     requested_model: Optional[str] = None,
     image_attachments: Optional[List[Dict[str, Any]]] = None,
     temperature: float = 0.35,
+    max_tokens: Optional[int] = None,
+    total_timeout: Optional[float] = None,
 ) -> Dict[str, str]:
-    """Non-streaming completion built on the unified streaming provider pipeline."""
-    chunks: List[str] = []
-    meta = {"provider": "", "model": "", "model_id": ""}
-    async for event in stream_ai_completion(
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        history=history,
-        requested_model=requested_model,
-        image_attachments=image_attachments,
-        temperature=temperature,
-    ):
-        chunks.append(event["delta"])
-        meta["provider"] = event["provider"]
-        meta["model"] = event["model"]
-        meta["model_id"] = event["model_id"]
+    """Non-streaming completion built on the unified streaming provider pipeline with a bounded total deadline for remote Ollama."""
+    effective_timeout = total_timeout
+    if effective_timeout is None:
+        keys = _get_runtime_keys()
+        mode, url_ok, _, _ = _ollama_mode(keys)
+        if mode == "remote_serverless" and url_ok:
+            req_clean = (requested_model or "").strip().lower()
+            known_remote = {m.lower() for m in _remote_ollama_allowlist(keys)} | {
+                keys["ollama_model"].lower(),
+                keys["ollama_reasoning_model"].lower(),
+                keys["ollama_vision_model"].lower(),
+                keys["ollama_custom_model"].lower(),
+            }
+            if not req_clean or req_clean.startswith("ollama:") or req_clean in known_remote:
+                effective_timeout = REMOTE_OLLAMA_NON_STREAM_BUDGET
 
-    full_text = "".join(chunks).strip()
-    if not full_text:
-        raise HTTPException(status_code=502, detail="AI provider returned an empty response.")
-    return {
-        "content": full_text,
-        "source": meta["provider"],
-        "model": meta["model"],
-        "model_id": meta["model_id"],
-    }
+    async def _collect() -> Dict[str, str]:
+        chunks: List[str] = []
+        meta = {"provider": "", "model": "", "model_id": ""}
+        async for event in stream_ai_completion(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            history=history,
+            requested_model=requested_model,
+            image_attachments=image_attachments,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            total_budget_seconds=effective_timeout,
+        ):
+            chunks.append(event["delta"])
+            meta["provider"] = event["provider"]
+            meta["model"] = event["model"]
+            meta["model_id"] = event["model_id"]
+
+        full_text = "".join(chunks).strip()
+        if not full_text:
+            raise HTTPException(status_code=502, detail="AI provider returned an empty response.")
+        return {
+            "content": full_text,
+            "source": meta["provider"],
+            "model": meta["model"],
+            "model_id": meta["model_id"],
+        }
+
+    if effective_timeout is not None and effective_timeout > 0:
+        try:
+            return await asyncio.wait_for(_collect(), timeout=effective_timeout)
+        except asyncio.TimeoutError as exc:
+            raise AIProviderError(
+                "AI request exceeded the maximum total generation deadline before finishing. Please try a shorter question or streaming chat.",
+                code="TIMEOUT",
+                status_code=504,
+                provider="ollama",
+            ) from exc
+    return await _collect()
 
 
 async def generate_vision_json(

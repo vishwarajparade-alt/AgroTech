@@ -61,7 +61,7 @@ export async function getVoiceStatus() {
 
 export async function getChatEngineStatus() {
   try {
-    const res = await apiClient.get('/api/chat/status', { timeout: 6000 })
+    const res = await apiClient.get('/api/chat/status', { timeout: 8000 })
     return res.data
   } catch {
     return {
@@ -76,6 +76,7 @@ export async function getChatEngineStatus() {
       },
       models: [],
       available_models: [],
+      selectable_models: [],
       image_search: { configured: false, providers: {} },
       rag: { crops_indexed: 55, topics_indexed: 16 },
       comparison_engine: { available: true },
@@ -232,7 +233,7 @@ export async function sendMessageStream(
     if (signal.aborted) controller.abort()
     else signal.addEventListener('abort', onExternalAbort, { once: true })
   }
-  const timer = setTimeout(() => controller.abort(), 55000)
+  const timer = setTimeout(() => controller.abort(), 110000)
 
   try {
     let token = localStorage.getItem('agrotech_token')
@@ -355,7 +356,7 @@ export async function sendMessage(
       farmer: buildFarmerPayload(farmer),
       weather,
     },
-    { headers: getChatHeaders(), timeout: 55000 }
+    { headers: getChatHeaders(), timeout: 110000 }
   )
   return res.data
 }

@@ -509,6 +509,8 @@ function DropdownControl({ icon: Icon, label, value, displayText, options, onSel
 }
 
 
+const isModelSelectable = (m) => Boolean(m?.available || m?.on_demand)
+
 export default function ChatPanel() {
   const { user } = useAuth()
   const { lang } = useLanguage()
@@ -598,12 +600,14 @@ export default function ChatPanel() {
       const status = await getChatEngineStatus()
       setEngineStatus(status)
       setSelectedModel((prev) => {
-        const available = status?.available_models || (status?.models || []).filter((m) => m.available)
-        if (prev && available.some((m) => m.id === prev)) return prev
-        if (status?.active_default_model && available.some((m) => m.id === status.active_default_model)) {
+        const selectable =
+          status?.selectable_models ||
+          (status?.models || []).filter(isModelSelectable)
+        if (prev && selectable.some((m) => m.id === prev)) return prev
+        if (status?.active_default_model && selectable.some((m) => m.id === status.active_default_model)) {
           return status.active_default_model
         }
-        return available[0]?.id || ''
+        return selectable[0]?.id || ''
       })
     } finally {
       setCheckingEngine(false)
@@ -662,7 +666,7 @@ export default function ChatPanel() {
       setActiveConvId(conv.id)
       setMessages(Array.isArray(conv.messages) ? conv.messages : [])
       if (conv.language) setSelectedLanguage(conv.language)
-      if (conv.model && engineStatus?.models?.some((m) => m.id === conv.model && m.available)) {
+      if (conv.model && engineStatus?.models?.some((m) => m.id === conv.model && isModelSelectable(m))) {
         setSelectedModel(conv.model)
       }
       if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -734,10 +738,10 @@ export default function ChatPanel() {
         const previewUrl = isImage ? URL.createObjectURL(file) : null
         setPendingAttachments((prev) => [...prev.slice(-3), { ...uploaded, previewUrl }])
         if (uploaded.kind === 'image') {
-          const availableVision = (engineStatus?.models || []).find((m) => m.available && m.supports_vision)
+          const selectableVision = (engineStatus?.models || []).find((m) => isModelSelectable(m) && m.supports_vision)
           const currentMeta = (engineStatus?.models || []).find((m) => m.id === selectedModel)
-          if (availableVision && (!currentMeta || !currentMeta.available || !currentMeta.supports_vision)) {
-            setSelectedModel(availableVision.id)
+          if (selectableVision && (!currentMeta || !isModelSelectable(currentMeta) || !currentMeta.supports_vision)) {
+            setSelectedModel(selectableVision.id)
           }
         }
       } catch (err) {
@@ -1034,6 +1038,14 @@ export default function ChatPanel() {
   const models = engineStatus?.models || []
   const activeModelMeta = models.find((m) => m.id === selectedModel)
   const isAiConfigured = Boolean(engineStatus?.configured)
+  const ollamaInfo = engineStatus?.providers?.ollama
+  const statusPillLabel = !isAiConfigured
+    ? 'Setup Needed'
+    : ollamaInfo?.mode === 'remote_serverless' && engineStatus?.active_primary_provider === 'ollama'
+    ? 'Serverless Ollama'
+    : ollamaInfo?.mode === 'local' && ollamaInfo?.reachable && engineStatus?.active_primary_provider === 'ollama'
+    ? 'Ollama Ready'
+    : 'Cloud AI Ready'
   const activeLanguageLabel =
     LANGUAGE_OPTIONS.find((o) => o.value === selectedLanguage)?.label || selectedLanguage
 
@@ -1256,7 +1268,7 @@ export default function ChatPanel() {
                       isAiConfigured ? 'bg-emerald-500' : 'bg-amber-500'
                     }`}
                   />
-                  {isAiConfigured ? 'Cloud AI Ready' : 'Setup Needed'}
+                  {statusPillLabel}
                 </span>
               </div>
               <p className="hidden text-[11px] text-ink-soft sm:block truncate">{copy.brandSub}</p>
@@ -1277,8 +1289,8 @@ export default function ChatPanel() {
                       value: m.id,
                       label: m.label,
                       sub: m.description,
-                      badge: m.status_label || (m.available ? 'Ready' : 'Key missing'),
-                      disabled: !m.available,
+                      badge: m.status_label || (m.available ? 'Ready' : m.on_demand ? 'On-demand' : 'Key missing'),
+                      disabled: !isModelSelectable(m),
                     }))
               }
               onSelect={(val) => setSelectedModel(val)}

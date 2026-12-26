@@ -18,7 +18,12 @@ from config import HF_TOKEN, get_hf_headers
 from database import is_database_configured, session_scope
 from db_models import DiseaseDetectionRecordModel, UserModel
 from routers.farmer import resolve_auth_token
-from services.ai_provider_service import AIProviderError, generate_ai_completion, generate_vision_json
+from services.ai_provider_service import (
+    AIProviderError,
+    generate_ai_completion,
+    generate_vision_json,
+    resolve_disease_text_model,
+)
 
 router = APIRouter(prefix="/api/disease", tags=["disease"])
 
@@ -235,6 +240,7 @@ class SymptomQuery(BaseModel):
     crop: Optional[str] = Field(default="", description="Crop name if known")
     description: str = Field(min_length=2, max_length=2000, description="Symptoms in farmer's words")
     language: Optional[str] = "English"
+    model: Optional[str] = Field(default=None, description="Optional explicit AI model override")
 
 
 def _map_symptom_to_disease(symptom_key: str, crop_hint: str = "") -> Optional[Dict[str, Any]]:
@@ -527,7 +533,7 @@ def _persist_disease_record(
 async def diagnose_by_symptoms(payload: SymptomQuery, authorization: Optional[str] = Header(None)):
     """Compare farmer-described symptoms with crop-specific disease records using configured AI or symptom catalog matching."""
     description = payload.description.strip()
-    if len(description) < 8:
+    if len(description) < 8 or not re.search(r"[a-zA-Z\u0900-\u097F]{2,}", description):
         return {
             "found": False, "status": "unidentified", "message": "Please add a little more detail about what you see.",
             "guidance": ["Mention the crop, affected plant part, spot/powder/colour, and when it started.", "A clear photo can improve identification."],
@@ -542,12 +548,15 @@ async def diagnose_by_symptoms(payload: SymptomQuery, authorization: Optional[st
         f"Write matching_signs and explanation in {language}. Farmer crop: {payload.crop or 'not specified'}. "
         f"Farmer description: {description}\nCandidate records: {json.dumps(candidates, ensure_ascii=False)}"
     )
+    target_model = resolve_disease_text_model(payload.model)
     try:
         res = await generate_ai_completion(
             system_prompt="You are a plant pathology assistant. Return valid JSON only with no markdown fence.",
             user_prompt=prompt,
             history=[],
+            requested_model=target_model,
             temperature=0.1,
+            max_tokens=400,
         )
         raw_txt = res["content"].strip()
         json_match = re.search(r"\{.*\}", raw_txt, re.S)
@@ -574,8 +583,23 @@ async def diagnose_by_symptoms(payload: SymptomQuery, authorization: Optional[st
             "guidance": ["Tell us the crop and whether symptoms are on old or new leaves.", "Describe the colour and shape of marks and how quickly they spread.", "Ask a local KVK/agriculture officer to confirm before spraying."],
             "detectedVia": f"{res['source'].title()} symptom reasoning · {res['model']}",
         }
-    except (AIProviderError, ValueError, KeyError, json.JSONDecodeError) as error:
-        print("Cloud symptom diagnosis unavailable/fallback:", type(error).__name__)
+    except AIProviderError as error:
+        print("Cloud symptom diagnosis unavailable/error:", error.code)
+        if error.code not in {"NO_AI_PROVIDER"}:
+            status_val = "model_unavailable" if error.code == "MODEL_UNAVAILABLE" else "provider_unavailable"
+            return {
+                "found": False,
+                "status": status_val,
+                "message": error.message,
+                "explanation": "Use the 'Search Disease Directly' tab to browse the 190+ verified disease catalog, or try again shortly.",
+                "guidance": [
+                    "Retry in a moment if a serverless AI worker is waking up.",
+                    "Browse verified diseases in the 'Search Disease Directly' tab.",
+                    "Confirm with your local KVK/agriculture officer before spraying.",
+                ],
+            }
+    except (ValueError, KeyError, json.JSONDecodeError) as error:
+        print("Cloud symptom diagnosis parse fallback:", type(error).__name__)
 
     return {
         "found": False, "status": "model_unavailable", "message": "AI symptom reasoning is not configured right now.",
