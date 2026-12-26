@@ -16,6 +16,17 @@ from fastapi import APIRouter, HTTPException, Header
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+from database import is_database_configured
+from services.farmer_db import (
+    db_add_crop_recommendation,
+    db_add_farm_report,
+    db_add_farming_record,
+    db_create_farmer,
+    db_ensure_not_duplicate,
+    db_find_farmer,
+    db_update_farmer_password,
+    db_update_farmer_profile,
+)
 from services.gmail_oauth_service import (
     build_gmail_authorize_url,
     exchange_gmail_oauth_callback,
@@ -377,6 +388,12 @@ def get_authenticated_farmer(authorization: Optional[str]):
     if not user_email:
         raise HTTPException(status_code=401, detail="Your session has expired. Please log in again.")
 
+    if is_database_configured():
+        resolved_email, farmer = db_find_farmer(user_email, include_children=True)
+        if not farmer or not resolved_email:
+            raise HTTPException(status_code=401, detail="Your farmer profile could not be found. Please log in again.")
+        return {}, resolved_email, farmer
+
     farmers = load_farmers()
     farmer = farmers.get(user_email)
     if not farmer:
@@ -597,7 +614,6 @@ def test_gmail_api_delivery():
 
 @router.post("/auth/register/request-otp")
 def request_registration_otp(req: FarmerRegisterRequest):
-    farmers = load_farmers()
     if not req.name.strip():
         raise HTTPException(status_code=422, detail="Full name is required.")
     email_key = validate_email(req.email)
@@ -606,7 +622,11 @@ def request_registration_otp(req: FarmerRegisterRequest):
     if not re.fullmatch(r"[6-9]\d{9}", mobile_key):
         raise HTTPException(status_code=422, detail="Enter a valid 10-digit Indian mobile number.")
 
-    _ensure_not_duplicate(farmers, email_key, mobile_key)
+    if is_database_configured():
+        db_ensure_not_duplicate(email_key, mobile_key)
+    else:
+        farmers = load_farmers()
+        _ensure_not_duplicate(farmers, email_key, mobile_key)
 
     farm_area_str = req.farmArea.strip() or "5 acres"
     if not farm_area_str.lower().endswith(("acres", "acre")):
@@ -656,8 +676,11 @@ def verify_registration_otp(req: RegisterVerifyOtpRequest):
     verify_otp_challenge(DATA_DIR, AUTH_SECRET, "register", channel, target, req.otp, consume_immediately=True)
 
     # Double-check duplicates right before account activation
-    farmers = load_farmers()
-    _ensure_not_duplicate(farmers, pending["email"], pending["mobile"])
+    if is_database_configured():
+        db_ensure_not_duplicate(pending["email"], pending["mobile"])
+    else:
+        farmers = load_farmers()
+        _ensure_not_duplicate(farmers, pending["email"], pending["mobile"])
     pop_pending_registration(DATA_DIR, pending["email"])
 
     farmer_id_code = f"{pending['state'][:2].upper()}-{pending['district'][:3].upper()}-2026-{str(uuid.uuid4().int)[:4]}"
@@ -682,9 +705,12 @@ def verify_registration_otp(req: RegisterVerifyOtpRequest):
         "verified": True,
         "verifiedVia": channel,
     }
-    farmers[pending["email"]] = farmer_data
-    farmers[pending["mobile"]] = farmer_data
-    save_farmers(farmers)
+    if is_database_configured():
+        farmer_data = db_create_farmer(farmer_data, hash_password)
+    else:
+        farmers[pending["email"]] = farmer_data
+        farmers[pending["mobile"]] = farmer_data
+        save_farmers(farmers)
 
     token = issue_auth_token(pending["email"])
     refresh_tok = issue_refresh_token(pending["email"])
@@ -723,7 +749,6 @@ def register_farmer(req: FarmerRegisterRequest):
 
 @router.post("/auth/forgot-password/request-otp")
 def forgot_password_request_otp(req: ForgotPasswordRequestOtp):
-    farmers = load_farmers()
     raw_ident = (req.identifier or "").strip()
     caps = get_provider_capabilities()
     input_mobile = _normalize_mobile(raw_ident)
@@ -750,7 +775,11 @@ def forgot_password_request_otp(req: ForgotPasswordRequestOtp):
             detail="SMS OTP delivery is not configured on the server. Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER (or SMS_WEBHOOK_URL) in backend/.env.",
         )
 
-    email_key, farmer_data = _find_farmer_by_identifier(farmers, raw_ident)
+    if is_database_configured():
+        email_key, farmer_data = db_find_farmer(raw_ident, include_children=False)
+    else:
+        farmers = load_farmers()
+        email_key, farmer_data = _find_farmer_by_identifier(farmers, raw_ident)
     if not farmer_data or not email_key:
         # Security: do not reveal whether the email or mobile exists in our database
         fallback_target = input_mobile if (channel == "mobile" and input_is_mobile) else raw_ident.lower()
@@ -770,8 +799,11 @@ def forgot_password_request_otp(req: ForgotPasswordRequestOtp):
 
 @router.post("/auth/forgot-password/verify-otp")
 def forgot_password_verify_otp(req: ForgotPasswordVerifyOtp):
-    farmers = load_farmers()
-    email_key, farmer_data = _find_farmer_by_identifier(farmers, req.identifier)
+    if is_database_configured():
+        email_key, farmer_data = db_find_farmer(req.identifier, include_children=False)
+    else:
+        farmers = load_farmers()
+        email_key, farmer_data = _find_farmer_by_identifier(farmers, req.identifier)
     if not farmer_data or not email_key:
         # Security: identical error message without confirming account existence
         raise HTTPException(status_code=400, detail="Invalid or expired OTP.")
@@ -797,17 +829,23 @@ def forgot_password_reset(req: ResetPasswordConfirmRequest):
     validate_password_rules(req.new_password)
 
     email_key = verify_and_consume_reset_token(DATA_DIR, AUTH_SECRET, req.reset_token)
-    farmers = load_farmers()
-    farmer_data = farmers.get(email_key)
-    if not farmer_data:
-        raise HTTPException(status_code=404, detail="Account no longer exists.")
+    new_hash = hash_password(req.new_password)
+    if is_database_configured():
+        updated_email = db_update_farmer_password(email_key, new_hash)
+        if not updated_email:
+            raise HTTPException(status_code=404, detail="Account no longer exists.")
+    else:
+        farmers = load_farmers()
+        farmer_data = farmers.get(email_key)
+        if not farmer_data:
+            raise HTTPException(status_code=404, detail="Account no longer exists.")
 
-    farmer_data["password"] = hash_password(req.new_password)
-    farmers[email_key] = farmer_data
-    mobile_num = _normalize_mobile(farmer_data.get("mobile", ""))
-    if mobile_num:
-        farmers[mobile_num] = farmer_data
-    save_farmers(farmers)
+        farmer_data["password"] = new_hash
+        farmers[email_key] = farmer_data
+        mobile_num = _normalize_mobile(farmer_data.get("mobile", ""))
+        if mobile_num:
+            farmers[mobile_num] = farmer_data
+        save_farmers(farmers)
 
     return {"status": "success", "message": "Your password has been updated securely. Please log in with your new password."}
 
@@ -821,30 +859,43 @@ def change_farmer_password(req: ChangePasswordRequest, authorization: Optional[s
         raise HTTPException(status_code=422, detail="New password and confirm password do not match.")
     validate_password_rules(req.new_password)
 
-    farmer["password"] = hash_password(req.new_password)
-    farmers[user_email] = farmer
-    mobile_num = _normalize_mobile(farmer.get("mobile", ""))
-    if mobile_num:
-        farmers[mobile_num] = farmer
-    save_farmers(farmers)
+    new_hash = hash_password(req.new_password)
+    if is_database_configured():
+        db_update_farmer_password(user_email, new_hash)
+    else:
+        farmer["password"] = new_hash
+        farmers[user_email] = farmer
+        mobile_num = _normalize_mobile(farmer.get("mobile", ""))
+        if mobile_num:
+            farmers[mobile_num] = farmer
+        save_farmers(farmers)
     return {"status": "success", "message": "Password changed successfully."}
 
 
 @router.post("/auth/login")
 def login_farmer(req: FarmerLoginRequest):
-    farmers = load_farmers()
-    _, farmer_data = _find_farmer_by_identifier(farmers, req.email)
+    use_db = is_database_configured()
+    if use_db:
+        _, farmer_data = db_find_farmer(req.email, include_children=True)
+        farmers = {}
+    else:
+        farmers = load_farmers()
+        _, farmer_data = _find_farmer_by_identifier(farmers, req.email)
     if not farmer_data or not verify_password(req.password, farmer_data.get("password", "")):
         raise HTTPException(status_code=401, detail="Incorrect email/mobile or password.")
 
     login_id = farmer_data.get("email", "").strip().lower()
     # Upgrade an existing plain-text password after a successful login.
     if not farmer_data["password"].startswith("pbkdf2_sha256$"):
-        farmer_data["password"] = hash_password(req.password)
-        farmers[login_id] = farmer_data
-        if farmer_data.get("mobile"):
-            farmers[farmer_data["mobile"]] = farmer_data
-        save_farmers(farmers)
+        new_hash = hash_password(req.password)
+        farmer_data["password"] = new_hash
+        if use_db:
+            db_update_farmer_password(login_id, new_hash)
+        else:
+            farmers[login_id] = farmer_data
+            if farmer_data.get("mobile"):
+                farmers[farmer_data["mobile"]] = farmer_data
+            save_farmers(farmers)
 
     token = issue_auth_token(login_id)
     refresh_tok = issue_refresh_token(login_id)
@@ -865,8 +916,11 @@ def refresh_farmer_session(req: RefreshTokenRequest):
     email = resolve_refresh_token(req.refresh_token.strip())
     if not email:
         raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
-    farmers = load_farmers()
-    farmer_data = farmers.get(email)
+    if is_database_configured():
+        _, farmer_data = db_find_farmer(email, include_children=True)
+    else:
+        farmers = load_farmers()
+        farmer_data = farmers.get(email)
     if not farmer_data:
         raise HTTPException(status_code=401, detail="Your farmer profile could not be found. Please log in again.")
 
@@ -891,9 +945,13 @@ def check_farmer_session(authorization: Optional[str] = Header(None)):
 
 @router.get("/farmer/profile")
 def get_farmer_profile(authorization: Optional[str] = Header(None)):
-    farmers = load_farmers()
     if authorization is None:
-        farmer = farmers.get("ramesh.patil@example.com", DEFAULT_DEMO_FARMER)
+        if is_database_configured():
+            _, demo = db_find_farmer("ramesh.patil@example.com", include_children=True)
+            farmer = demo or dict(DEFAULT_DEMO_FARMER)
+        else:
+            farmers = load_farmers()
+            farmer = farmers.get("ramesh.patil@example.com", DEFAULT_DEMO_FARMER)
     else:
         _, _, farmer = get_authenticated_farmer(authorization)
 
@@ -901,17 +959,29 @@ def get_farmer_profile(authorization: Optional[str] = Header(None)):
 
 @router.put("/farmer/profile")
 def update_farmer_profile(req: FarmerProfileUpdateRequest, authorization: Optional[str] = Header(None)):
+    updates = req.model_dump(exclude_unset=True)
+    if "water" in updates and "waterAvailability" not in updates:
+        updates["waterAvailability"] = updates["water"]
+
+    if is_database_configured():
+        if authorization is None:
+            user_email = "ramesh.patil@example.com"
+            _, demo = db_find_farmer(user_email, include_children=True)
+            if not demo:
+                demo = dict(DEFAULT_DEMO_FARMER)
+                demo.update(updates)
+                return {k: v for k, v in demo.items() if k != "password"}
+        else:
+            _, user_email, _ = get_authenticated_farmer(authorization)
+        farmer = db_update_farmer_profile(user_email, updates)
+        return {k: v for k, v in farmer.items() if k != "password"}
+
     if authorization is None:
         farmers = load_farmers()
         user_email = "ramesh.patil@example.com"
         farmer = farmers.get(user_email, dict(DEFAULT_DEMO_FARMER))
     else:
         farmers, user_email, farmer = get_authenticated_farmer(authorization)
-
-    # Apply updates
-    updates = req.model_dump(exclude_unset=True)
-    if "water" in updates and "waterAvailability" not in updates:
-        updates["waterAvailability"] = updates["water"]
 
     farmer.update(updates)
     farmers[user_email] = farmer
@@ -952,6 +1022,9 @@ def create_farm_history_record(
         "score": req.score,
         "loggedAt": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
     }
+    if is_database_configured():
+        return db_add_farming_record(user_email, record)
+
     records = farmer.get("history", [])
     if not isinstance(records, list):
         records = []
@@ -1001,6 +1074,9 @@ def save_crop_recommendation(
         "createdAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         **req.model_dump(),
     }
+    if is_database_configured():
+        return db_add_crop_recommendation(user_email, record)
+
     records = farmer.get("cropRecommendations", [])
     farmer["cropRecommendations"] = [record, *records] if isinstance(records, list) else [record]
     farmers[user_email] = farmer
@@ -1053,6 +1129,9 @@ def create_farm_report(
             "dataNote": "This report contains the farmer profile and season records saved at the generation time. It does not invent market, weather, soil-test, or diagnosis data.",
         },
     }
+    if is_database_configured():
+        return db_add_farm_report(user_email, report)
+
     reports = farmer.get("reports", [])
     if not isinstance(reports, list):
         reports = []

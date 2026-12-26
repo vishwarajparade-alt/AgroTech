@@ -22,9 +22,14 @@ frontend web/.env
 frontend web/.env.*
 !frontend web/.env.example
 
-# Build artifacts
+# Build artifacts & local DB test files
 dist/
 build/
+*.db
+*.sqlite
+*.sqlite3
+*.sql
+*.bak
 
 # OS / IDE
 .DS_Store

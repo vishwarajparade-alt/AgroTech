@@ -22,6 +22,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from sqlalchemy import delete, select
+from sqlalchemy.orm import joinedload
+
+from database import is_database_configured, session_scope
+from db_models import ChatConversationModel, ChatMessageModel, UserModel
 
 _STORE_LOCK = threading.Lock()
 _MAX_THREADS_PER_USER = 60
@@ -118,7 +123,97 @@ def _summarize_thread(conv: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _resolve_user_id_for_owner_key(session, owner_key: str) -> Optional[str]:
+    rows = session.execute(select(UserModel.id, UserModel.email)).all()
+    for uid, email in rows:
+        raw_scope = f"farmer:{str(email or '').lower()}"
+        if hashlib.sha256(raw_scope.encode("utf-8")).hexdigest()[:32] == owner_key:
+            return uid
+    return None
+
+
+def _orm_msg_to_dict(row: ChatMessageModel) -> Dict[str, Any]:
+    msg: Dict[str, Any] = {
+        "id": row.id,
+        "role": row.role,
+        "content": row.content,
+        "type": row.msg_type,
+        "source": row.source,
+        "model": row.model,
+        "model_id": row.model_id,
+        "feedback": row.feedback,
+        "timestamp": row.created_at_ts,
+    }
+    if isinstance(row.metadata_json, dict):
+        for k, v in row.metadata_json.items():
+            if k not in msg:
+                msg[k] = v
+    return msg
+
+
+def _orm_conv_to_dict(row: ChatConversationModel, include_messages: bool = True) -> Dict[str, Any]:
+    msgs = sorted(row.messages or [], key=lambda m: m.created_at_ts) if include_messages else []
+    return {
+        "id": row.id,
+        "title": row.title or "New Chat",
+        "model": row.model,
+        "language": row.language or "auto",
+        "created_at": row.created_at_ts,
+        "updated_at": row.updated_at_ts,
+        "messages": [_orm_msg_to_dict(m) for m in msgs],
+    }
+
+
+def _add_orm_message(session, conv_id: str, msg: Dict[str, Any], default_ts: float) -> None:
+    mid = str(msg.get("id") or f"msg_{uuid.uuid4().hex[:14]}")[:64]
+    metadata = {
+        k: v
+        for k, v in msg.items()
+        if k not in ("id", "role", "content", "type", "source", "model", "model_id", "feedback", "timestamp")
+    }
+    session.add(
+        ChatMessageModel(
+            id=mid,
+            conversation_id=conv_id,
+            role=str(msg.get("role") or "user")[:20],
+            content=str(msg.get("content") or ""),
+            msg_type=str(msg.get("type") or "text")[:32],
+            source=str(msg["source"])[:64] if msg.get("source") else None,
+            model=str(msg["model"])[:120] if msg.get("model") else None,
+            model_id=str(msg["model_id"])[:140] if msg.get("model_id") else None,
+            feedback=str(msg.get("feedback") or "none")[:16],
+            metadata_json=metadata or None,
+            created_at_ts=float(msg.get("timestamp") or default_ts),
+        )
+    )
+
+
 def list_conversations(data_dir: Path, owner_key: str, query: str = "") -> List[Dict[str, Any]]:
+    if is_database_configured():
+        q = (query or "").strip().lower()
+        items: List[Dict[str, Any]] = []
+        with session_scope() as session:
+            rows = (
+                session.execute(
+                    select(ChatConversationModel)
+                    .options(joinedload(ChatConversationModel.messages))
+                    .where(ChatConversationModel.owner_scope == owner_key)
+                    .order_by(ChatConversationModel.updated_at_ts.desc())
+                )
+                .unique()
+                .scalars()
+                .all()
+            )
+            for row in rows:
+                conv = _orm_conv_to_dict(row, include_messages=True)
+                if q:
+                    in_title = q in str(conv.get("title") or "").lower()
+                    in_msgs = any(q in str(m.get("content") or "").lower() for m in conv.get("messages") or [])
+                    if not (in_title or in_msgs):
+                        continue
+                items.append(_summarize_thread(conv))
+        return items
+
     path = _owner_store_path(data_dir, owner_key)
     with _STORE_LOCK:
         store = _read_store(path)
@@ -142,9 +237,45 @@ def create_conversation(
     model: Optional[str] = None,
     language: str = "auto",
 ) -> Dict[str, Any]:
-    path = _owner_store_path(data_dir, owner_key)
     now = time.time()
     conv_id = f"conv_{uuid.uuid4().hex[:16]}"
+    clean_title = _derive_title(title, "New Chat")
+    if is_database_configured():
+        with session_scope() as session:
+            user_id = _resolve_user_id_for_owner_key(session, owner_key)
+            row = ChatConversationModel(
+                id=conv_id,
+                owner_scope=owner_key[:64],
+                user_id=user_id,
+                title=clean_title[:120],
+                model=str(model)[:120] if model else None,
+                language=str(language or "auto")[:32],
+                created_at_ts=now,
+                updated_at_ts=now,
+            )
+            session.add(row)
+            session.flush()
+            existing_ids = session.execute(
+                select(ChatConversationModel.id)
+                .where(ChatConversationModel.owner_scope == owner_key)
+                .order_by(ChatConversationModel.updated_at_ts.desc())
+            ).scalars().all()
+            if len(existing_ids) > _MAX_THREADS_PER_USER:
+                stale_ids = existing_ids[_MAX_THREADS_PER_USER:]
+                session.execute(
+                    delete(ChatConversationModel).where(ChatConversationModel.id.in_(stale_ids))
+                )
+        return {
+            "id": conv_id,
+            "title": clean_title,
+            "model": model,
+            "language": language or "auto",
+            "created_at": now,
+            "updated_at": now,
+            "messages": [],
+        }
+
+    path = _owner_store_path(data_dir, owner_key)
     conv = {
         "id": conv_id,
         "title": _derive_title(title, "New Chat"),
@@ -166,6 +297,24 @@ def create_conversation(
 
 
 def get_conversation(data_dir: Path, owner_key: str, conv_id: str) -> Dict[str, Any]:
+    if is_database_configured():
+        with session_scope() as session:
+            row = (
+                session.execute(
+                    select(ChatConversationModel)
+                    .options(joinedload(ChatConversationModel.messages))
+                    .where(
+                        ChatConversationModel.id == conv_id,
+                        ChatConversationModel.owner_scope == owner_key,
+                    )
+                )
+                .unique()
+                .scalar_one_or_none()
+            )
+            if not row:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+            return _orm_conv_to_dict(row, include_messages=True)
+
     path = _owner_store_path(data_dir, owner_key)
     with _STORE_LOCK:
         store = _read_store(path)
@@ -179,6 +328,27 @@ def rename_conversation(data_dir: Path, owner_key: str, conv_id: str, new_title:
     cleaned = " ".join((new_title or "").split()).strip()
     if not cleaned:
         raise HTTPException(status_code=422, detail="Conversation title cannot be empty.")
+    if is_database_configured():
+        with session_scope() as session:
+            row = (
+                session.execute(
+                    select(ChatConversationModel)
+                    .options(joinedload(ChatConversationModel.messages))
+                    .where(
+                        ChatConversationModel.id == conv_id,
+                        ChatConversationModel.owner_scope == owner_key,
+                    )
+                )
+                .unique()
+                .scalar_one_or_none()
+            )
+            if not row:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+            row.title = cleaned[:80]
+            row.updated_at_ts = time.time()
+            session.flush()
+            return _summarize_thread(_orm_conv_to_dict(row, include_messages=True))
+
     path = _owner_store_path(data_dir, owner_key)
     with _STORE_LOCK:
         store = _read_store(path)
@@ -192,6 +362,19 @@ def rename_conversation(data_dir: Path, owner_key: str, conv_id: str, new_title:
 
 
 def delete_conversation(data_dir: Path, owner_key: str, conv_id: str) -> Dict[str, Any]:
+    if is_database_configured():
+        with session_scope() as session:
+            row = session.execute(
+                select(ChatConversationModel).where(
+                    ChatConversationModel.id == conv_id,
+                    ChatConversationModel.owner_scope == owner_key,
+                )
+            ).scalar_one_or_none()
+            if not row:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+            session.delete(row)
+        return {"status": "deleted", "id": conv_id}
+
     path = _owner_store_path(data_dir, owner_key)
     with _STORE_LOCK:
         store = _read_store(path)
@@ -203,6 +386,16 @@ def delete_conversation(data_dir: Path, owner_key: str, conv_id: str) -> Dict[st
 
 
 def clear_conversations(data_dir: Path, owner_key: str) -> Dict[str, Any]:
+    if is_database_configured():
+        with session_scope() as session:
+            rows = session.execute(
+                select(ChatConversationModel).where(ChatConversationModel.owner_scope == owner_key)
+            ).scalars().all()
+            count = len(rows)
+            for row in rows:
+                session.delete(row)
+        return {"status": "cleared", "deleted_count": count}
+
     path = _owner_store_path(data_dir, owner_key)
     with _STORE_LOCK:
         store = _read_store(path)
@@ -226,9 +419,77 @@ def save_exchange_to_conversation(
     Persist a completed user + assistant turn inside the user's conversation thread,
     creating a new thread automatically when `conv_id` is omitted or not yet saved.
     """
-    path = _owner_store_path(data_dir, owner_key)
     now = time.time()
+    if is_database_configured():
+        with session_scope() as session:
+            row = None
+            if conv_id:
+                row = (
+                    session.execute(
+                        select(ChatConversationModel)
+                        .options(joinedload(ChatConversationModel.messages))
+                        .where(
+                            ChatConversationModel.id == conv_id,
+                            ChatConversationModel.owner_scope == owner_key,
+                        )
+                    )
+                    .unique()
+                    .scalar_one_or_none()
+                )
+            if not row:
+                new_id = conv_id if (conv_id and re.fullmatch(r"conv_[A-Za-z0-9_-]{8,32}", conv_id)) else f"conv_{uuid.uuid4().hex[:16]}"
+                row = ChatConversationModel(
+                    id=new_id,
+                    owner_scope=owner_key[:64],
+                    user_id=_resolve_user_id_for_owner_key(session, owner_key),
+                    title=_derive_title((user_msg or {}).get("content") or "New Chat")[:120],
+                    model=str(model)[:120] if model else None,
+                    language=str(language or "auto")[:32],
+                    created_at_ts=now,
+                    updated_at_ts=now,
+                )
+                session.add(row)
+                session.flush()
+                msgs_list: List[ChatMessageModel] = []
+            else:
+                msgs_list = sorted(row.messages or [], key=lambda m: m.created_at_ts)
 
+            if replace_last_assistant and msgs_list and msgs_list[-1].role == "assistant":
+                last_row = msgs_list[-1]
+                last_row.id = str(assistant_msg.get("id") or last_row.id)[:64]
+                last_row.content = str(assistant_msg.get("content") or "")
+                last_row.msg_type = str(assistant_msg.get("type") or "text")[:32]
+                last_row.source = str(assistant_msg["source"])[:64] if assistant_msg.get("source") else None
+                last_row.model = str(assistant_msg["model"])[:120] if assistant_msg.get("model") else None
+                last_row.model_id = str(assistant_msg["model_id"])[:140] if assistant_msg.get("model_id") else None
+                last_row.feedback = str(assistant_msg.get("feedback") or "none")[:16]
+                last_row.created_at_ts = float(assistant_msg.get("timestamp") or now)
+            else:
+                if len(msgs_list) == 0 and (not row.title or row.title == "New Chat"):
+                    row.title = _derive_title((user_msg or {}).get("content") or "New Chat")[:120]
+                if user_msg and not replace_last_assistant:
+                    _add_orm_message(session, row.id, user_msg, now)
+                _add_orm_message(session, row.id, assistant_msg, now + 0.001)
+
+            if model:
+                row.model = str(model)[:120]
+            if language:
+                row.language = str(language)[:32]
+            row.updated_at_ts = now
+            session.flush()
+
+            refreshed = (
+                session.execute(
+                    select(ChatConversationModel)
+                    .options(joinedload(ChatConversationModel.messages))
+                    .where(ChatConversationModel.id == row.id)
+                )
+                .unique()
+                .scalar_one()
+            )
+            return _summarize_thread(_orm_conv_to_dict(refreshed, include_messages=True))
+
+    path = _owner_store_path(data_dir, owner_key)
     with _STORE_LOCK:
         store = _read_store(path)
         convs = store["conversations"]
@@ -278,6 +539,29 @@ def set_message_feedback(
     message_id: str,
     rating: str,
 ) -> Dict[str, Any]:
+    if is_database_configured():
+        with session_scope() as session:
+            conv = session.execute(
+                select(ChatConversationModel).where(
+                    ChatConversationModel.id == conv_id,
+                    ChatConversationModel.owner_scope == owner_key,
+                )
+            ).scalar_one_or_none()
+            if not conv:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+            msg_row = session.execute(
+                select(ChatMessageModel).where(
+                    ChatMessageModel.id == message_id,
+                    ChatMessageModel.conversation_id == conv_id,
+                    ChatMessageModel.role == "assistant",
+                )
+            ).scalar_one_or_none()
+            if not msg_row:
+                raise HTTPException(status_code=404, detail="Assistant message not found.")
+            msg_row.feedback = rating[:16]
+            conv.updated_at_ts = time.time()
+        return {"status": "saved", "message_id": message_id, "feedback": rating}
+
     path = _owner_store_path(data_dir, owner_key)
     with _STORE_LOCK:
         store = _read_store(path)

@@ -5,15 +5,19 @@ from difflib import SequenceMatcher
 import os
 import re
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import httpx
 from PIL import Image
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from config import HF_TOKEN, get_hf_headers
+from database import is_database_configured, session_scope
+from db_models import DiseaseDetectionRecordModel, UserModel
+from routers.farmer import resolve_auth_token
 from services.ai_provider_service import AIProviderError, generate_ai_completion, generate_vision_json
 
 router = APIRouter(prefix="/api/disease", tags=["disease"])
@@ -379,6 +383,7 @@ async def analyze_leaf(
     crop: Optional[str] = Form(""),
     language: Optional[str] = Form("English"),
     farmer_answers: Optional[str] = Form("{}"),
+    authorization: Optional[str] = Header(None),
 ):
     """Diagnose a crop leaf image with configured Cloud Vision (Gemini/OpenAI), then Hugging Face classifier."""
     contents = await file.read()
@@ -434,7 +439,7 @@ async def analyze_leaf(
             }
         disease_name = matched["disease"].lower()
         healthy = "healthy" in disease_name
-        return {
+        result = {
             "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
             "confidence": round(min(confidence, 95), 1), "severity": "None" if healthy else "Needs field confirmation",
             "plant_part": vision.get("plant_part", "unclear"), "image_quality_status": vision.get("image_quality_status", "unclear"),
@@ -443,6 +448,8 @@ async def analyze_leaf(
             "videos": matched.get("videos", []), "detectedVia": vision.get("model", "AgroTech Cloud Vision"),
             "alternatives": vision.get("alternative_diseases", []),
         }
+        _persist_disease_record("image", result, authorization)
+        return result
 
     # Optional external image classifier. Map class labels carefully; never use the upload filename as a diagnosis.
     if HF_TOKEN:
@@ -459,12 +466,14 @@ async def analyze_leaf(
                     matched = _match_disease_label(str(best.get("label", "")), crop or "")
                     if matched:
                         confidence = round(float(best["score"]) * 100, 1)
-                        return {
+                        result = {
                             "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
                             "confidence": confidence, "severity": "Needs field confirmation", "symptoms": matched.get("symptoms", []),
                             "treatment": _safe_photo_treatment(matched), "videos": matched.get("videos", []),
                             "detectedVia": "Plant disease image classifier (Hugging Face)",
                         }
+                        _persist_disease_record("image", result, authorization)
+                        return result
         except Exception as error:
             print("External image classifier error:", type(error).__name__)
 
@@ -477,8 +486,45 @@ async def analyze_leaf(
     }
 
 
+def _persist_disease_record(
+    input_mode: str,
+    result: Dict[str, Any],
+    authorization: Optional[str],
+) -> None:
+    if not is_database_configured():
+        return
+    try:
+        user_id: Optional[str] = None
+        if authorization and authorization.startswith("Bearer "):
+            email = resolve_auth_token(authorization.split(" ", 1)[1].strip())
+            if email:
+                from sqlalchemy import select as _sa_select
+                with session_scope() as session:
+                    uid = session.execute(
+                        _sa_select(UserModel.id).where(UserModel.email == email.strip().lower())
+                    ).scalar_one_or_none()
+                    if uid:
+                        user_id = uid
+        with session_scope() as session:
+            session.add(
+                DiseaseDetectionRecordModel(
+                    id=f"dis_{uuid.uuid4().hex[:14]}",
+                    user_id=user_id,
+                    input_mode=input_mode[:32],
+                    crop=str(result.get("crop") or "")[:80] or None,
+                    disease=str(result.get("disease") or "")[:160] or None,
+                    confidence=float(result["confidence"]) if result.get("confidence") is not None else None,
+                    status=str(result.get("status") or "identified")[:32],
+                    detected_via=str(result.get("detectedVia") or "")[:120] or None,
+                    result_json=result,
+                )
+            )
+    except Exception as exc:
+        print("Disease record persistence skipped:", type(exc).__name__)
+
+
 @router.post("/diagnose-text")
-async def diagnose_by_symptoms(payload: SymptomQuery):
+async def diagnose_by_symptoms(payload: SymptomQuery, authorization: Optional[str] = Header(None)):
     """Compare farmer-described symptoms with crop-specific disease records using configured AI or symptom catalog matching."""
     description = payload.description.strip()
     if len(description) < 8:
@@ -512,13 +558,15 @@ async def diagnose_by_symptoms(payload: SymptomQuery):
         matched = _match_disease_label(label, payload.crop or str(parsed.get("crop", "")))
         if matched and confidence >= 65:
             healthy = "healthy" in matched["disease"].lower()
-            return {
+            result = {
                 "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
                 "confidence": round(min(confidence, 95), 1), "severity": "None" if healthy else "Needs field confirmation",
                 "symptoms": matched.get("symptoms", []), "observations": parsed.get("matching_signs", []),
                 "explanation": parsed.get("explanation", ""), "treatment": _safe_photo_treatment(matched),
                 "videos": matched.get("videos", []), "detectedVia": f"{res['source'].title()} symptom reasoning · {res['model']}",
             }
+            _persist_disease_record("symptoms", result, authorization)
+            return result
         return {
             "found": False, "status": "uncertain", "message": "These symptoms are not enough to identify one disease reliably.",
             "explanation": parsed.get("explanation", "More field details or a clear photo are needed."),

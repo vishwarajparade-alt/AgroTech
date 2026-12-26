@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from config import HOST, PORT, HF_TOKEN, GEMINI_API_KEY, CORS_ORIGINS
+from database import get_database_health, init_db_schema, is_database_configured
 from routers.disease import router as disease_router
 from routers.crop import router as crop_router
 from routers.market import router as market_router
@@ -22,6 +23,12 @@ app = FastAPI(
     description="Smart Agricultural Decision Support & AI Diagnostic Engine",
     version="1.0.0"
 )
+
+
+@app.on_event("startup")
+def _startup_initialize_database() -> None:
+    if is_database_configured():
+        init_db_schema()
 
 # Enable CORS for Vite local dev, Vercel production domain, Vercel previews, and configured CORS_ORIGINS
 _DEFAULT_ALLOWED_ORIGINS = [
@@ -73,6 +80,7 @@ def root():
         "hf_configured": bool(HF_TOKEN),
         "gemini_configured": bool(GEMINI_API_KEY),
         "otp_channels": get_provider_capabilities(),
+        "database": get_database_health(),
         "endpoints": [
             "/api/disease/analyze",
             "/api/crop/recommend",

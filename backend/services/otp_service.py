@@ -34,8 +34,11 @@ from typing import Any, Dict, Literal, Optional, Tuple
 
 import httpx
 from fastapi import HTTPException
+from sqlalchemy import delete, select
 
 from config import ENV_PATH, sync_backend_env
+from database import is_database_configured, session_scope
+from db_models import OtpRecordModel, PendingRegistrationModel
 from services.gmail_oauth_service import (
     get_gmail_oauth_settings,
     is_gmail_api_configured,
@@ -667,12 +670,19 @@ def run_gmail_api_diagnostic_test(data_dir: Path) -> Dict[str, Any]:
             ),
         )
 
-    challenges_path = data_dir / "otp_challenges.json"
-    store = _load_json_store(challenges_path)
     now = int(time.time())
     diag_key = "diagnostic:email:self"
-    existing = store.get(diag_key) or {}
-    last_sent = int(existing.get("last_sent_at", 0))
+    use_db = is_database_configured()
+    if use_db:
+        with session_scope() as session:
+            existing_row = session.get(OtpRecordModel, diag_key)
+            last_sent = int(existing_row.last_sent_at_ts) if existing_row else 0
+    else:
+        challenges_path = data_dir / "otp_challenges.json"
+        store = _load_json_store(challenges_path)
+        existing = store.get(diag_key) or {}
+        last_sent = int(existing.get("last_sent_at", 0))
+
     if now - last_sent < OTP_COOLDOWN_SECONDS:
         wait_s = OTP_COOLDOWN_SECONDS - (now - last_sent)
         raise HTTPException(
@@ -683,6 +693,40 @@ def run_gmail_api_diagnostic_test(data_dir: Path) -> Dict[str, Any]:
     target_email = OFFICIAL_TEST_EMAIL
     masked = mask_contact("email", target_email)
     result = _send_gmail_api_diagnostic(now, target_email, masked)
+    _stamp_diagnostic_send(data_dir, diag_key, now, use_db)
+    return result
+
+
+def _stamp_diagnostic_send(data_dir: Path, diag_key: str, now: int, use_db: bool) -> None:
+    if use_db:
+        with session_scope() as session:
+            row = session.get(OtpRecordModel, diag_key)
+            if row:
+                row.last_sent_at_ts = now
+                row.expires_at_ts = now + OTP_TTL_SECONDS
+            else:
+                session.add(
+                    OtpRecordModel(
+                        challenge_key=diag_key,
+                        challenge_id=uuid.uuid4().hex,
+                        purpose="diagnostic",
+                        channel="email",
+                        target=OFFICIAL_TEST_EMAIL,
+                        salt="",
+                        otp_hash="",
+                        attempts=0,
+                        verified=True,
+                        consumed=True,
+                        created_at_ts=now,
+                        last_sent_at_ts=now,
+                        expires_at_ts=now + OTP_TTL_SECONDS,
+                        send_history_json=[now],
+                    )
+                )
+        return
+
+    challenges_path = data_dir / "otp_challenges.json"
+    store = _load_json_store(challenges_path)
     store[diag_key] = {
         "purpose": "diagnostic",
         "channel": "email",
@@ -690,7 +734,6 @@ def run_gmail_api_diagnostic_test(data_dir: Path) -> Dict[str, Any]:
         "last_sent_at": now,
     }
     _atomic_write_json(challenges_path, store)
-    return result
 
 
 def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
@@ -703,12 +746,19 @@ def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
     target_email = OFFICIAL_TEST_EMAIL
     masked = mask_contact("email", target_email)
 
-    challenges_path = data_dir / "otp_challenges.json"
-    store = _load_json_store(challenges_path)
     now = int(time.time())
     diag_key = "diagnostic:email:self"
-    existing = store.get(diag_key) or {}
-    last_sent = int(existing.get("last_sent_at", 0))
+    use_db = is_database_configured()
+    if use_db:
+        with session_scope() as session:
+            existing_row = session.get(OtpRecordModel, diag_key)
+            last_sent = int(existing_row.last_sent_at_ts) if existing_row else 0
+    else:
+        challenges_path = data_dir / "otp_challenges.json"
+        store = _load_json_store(challenges_path)
+        existing = store.get(diag_key) or {}
+        last_sent = int(existing.get("last_sent_at", 0))
+
     if now - last_sent < OTP_COOLDOWN_SECONDS:
         wait_s = OTP_COOLDOWN_SECONDS - (now - last_sent)
         raise HTTPException(
@@ -718,13 +768,7 @@ def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
 
     if is_gmail_api_configured():
         result = _send_gmail_api_diagnostic(now, target_email, masked)
-        store[diag_key] = {
-            "purpose": "diagnostic",
-            "channel": "email",
-            "created_at": now,
-            "last_sent_at": now,
-        }
-        _atomic_write_json(challenges_path, store)
+        _stamp_diagnostic_send(data_dir, diag_key, now, use_db)
         return result
 
     resend_key = _clean_env("RESEND_API_KEY", "")
@@ -737,13 +781,7 @@ def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
             f"No OTP or sensitive credential data is included in this diagnostic message."
         )
         email_id = _send_via_resend(resend_key, from_email, target_email, subject, body, "Resend Diagnostic Test")
-        store[diag_key] = {
-            "purpose": "diagnostic",
-            "channel": "email",
-            "created_at": now,
-            "last_sent_at": now,
-        }
-        _atomic_write_json(challenges_path, store)
+        _stamp_diagnostic_send(data_dir, diag_key, now, use_db)
         return {
             "status": "ok",
             "provider": "resend",
@@ -774,13 +812,7 @@ def run_smtp_delivery_test(data_dir: Path) -> Dict[str, Any]:
     )
 
     delivery = _send_via_smtp_with_diagnostics(cfg, msg, masked, "SMTP Diagnostic Test")
-    store[diag_key] = {
-        "purpose": "diagnostic",
-        "channel": "email",
-        "created_at": now,
-        "last_sent_at": now,
-    }
-    _atomic_write_json(challenges_path, store)
+    _stamp_diagnostic_send(data_dir, diag_key, now, use_db)
 
     return {
         "status": "ok",
@@ -885,6 +917,24 @@ def _send_real_sms_otp(mobile_input: str, code: str, purpose_label: str) -> None
     )
 
 
+def _otp_row_to_dict(row: OtpRecordModel) -> Dict[str, Any]:
+    return {
+        "challenge_id": row.challenge_id,
+        "purpose": row.purpose,
+        "channel": row.channel,
+        "target": row.target,
+        "salt": row.salt,
+        "otp_hash": row.otp_hash,
+        "attempts": int(row.attempts or 0),
+        "verified": bool(row.verified),
+        "consumed": bool(row.consumed),
+        "created_at": int(row.created_at_ts or 0),
+        "last_sent_at": int(row.last_sent_at_ts or 0),
+        "expires_at": int(row.expires_at_ts or 0),
+        "send_history": list(row.send_history_json or []),
+    }
+
+
 def create_and_send_otp(
     data_dir: Path,
     secret_key: bytes,
@@ -893,15 +943,20 @@ def create_and_send_otp(
     target: str,
 ) -> Dict[str, Any]:
     """Generate, hash, rate-limit, persist, and dispatch a real OTP via email or SMS."""
-    challenges_path = data_dir / "otp_challenges.json"
-    store = _load_json_store(challenges_path)
-
     now = int(time.time())
-    # Prune stale challenges older than 2 hours
-    cleaned = {k: v for k, v in store.items() if now - int(v.get("created_at", 0)) < 7200}
-
     key = f"{purpose}:{channel}:{target.lower()}"
-    existing = cleaned.get(key) or {}
+    use_db = is_database_configured()
+
+    if use_db:
+        with session_scope() as session:
+            session.execute(delete(OtpRecordModel).where(OtpRecordModel.created_at_ts < now - 7200))
+            row = session.get(OtpRecordModel, key)
+            existing = _otp_row_to_dict(row) if row else {}
+    else:
+        challenges_path = data_dir / "otp_challenges.json"
+        store = _load_json_store(challenges_path)
+        cleaned = {k: v for k, v in store.items() if now - int(v.get("created_at", 0)) < 7200}
+        existing = cleaned.get(key) or {}
 
     last_sent = int(existing.get("last_sent_at", 0))
     if now - last_sent < OTP_COOLDOWN_SECONDS:
@@ -931,7 +986,7 @@ def create_and_send_otp(
 
     # Persist only AFTER external provider accepts delivery
     history.append(now)
-    cleaned[key] = {
+    record_payload = {
         "challenge_id": challenge_id,
         "purpose": purpose,
         "channel": channel,
@@ -946,7 +1001,45 @@ def create_and_send_otp(
         "expires_at": now + OTP_TTL_SECONDS,
         "send_history": history,
     }
-    _atomic_write_json(challenges_path, cleaned)
+    if use_db:
+        with session_scope() as session:
+            row = session.get(OtpRecordModel, key)
+            if row:
+                row.challenge_id = challenge_id
+                row.purpose = purpose
+                row.channel = channel
+                row.target = target.lower()
+                row.salt = salt
+                row.otp_hash = otp_hash
+                row.attempts = 0
+                row.verified = False
+                row.consumed = False
+                row.created_at_ts = now
+                row.last_sent_at_ts = now
+                row.expires_at_ts = now + OTP_TTL_SECONDS
+                row.send_history_json = history
+            else:
+                session.add(
+                    OtpRecordModel(
+                        challenge_key=key,
+                        challenge_id=challenge_id,
+                        purpose=purpose,
+                        channel=channel,
+                        target=target.lower(),
+                        salt=salt,
+                        otp_hash=otp_hash,
+                        attempts=0,
+                        verified=False,
+                        consumed=False,
+                        created_at_ts=now,
+                        last_sent_at_ts=now,
+                        expires_at_ts=now + OTP_TTL_SECONDS,
+                        send_history_json=history,
+                    )
+                )
+    else:
+        cleaned[key] = record_payload
+        _atomic_write_json(challenges_path, cleaned)
 
     masked = mask_contact(channel, target)
     return {
@@ -992,15 +1085,55 @@ def verify_otp_challenge(
     consume_immediately: bool = False,
 ) -> Dict[str, Any]:
     """Verify submitted OTP safely using constant-time HMAC comparison & attempt tracking."""
+    key = f"{purpose}:{channel}:{target.lower()}"
+    use_db = is_database_configured()
+    now = int(time.time())
+
+    if use_db:
+        # Check and update attempt state in an explicit transaction so attempt increments commit cleanly.
+        mismatch_remaining: Optional[int] = None
+        verified_record: Optional[Dict[str, Any]] = None
+        with session_scope() as session:
+            row = session.get(OtpRecordModel, key)
+            if not row or row.consumed:
+                raise HTTPException(status_code=400, detail="No active OTP found. Please request a new verification code.")
+            if now > int(row.expires_at_ts or 0):
+                raise HTTPException(status_code=400, detail="Your OTP has expired. Please click Resend OTP.")
+            attempts = int(row.attempts or 0)
+            if attempts >= OTP_MAX_ATTEMPTS:
+                raise HTTPException(status_code=429, detail="Maximum incorrect OTP attempts reached. Please wait and request a new OTP.")
+
+            submitted = re_digits_only(otp_code)
+            if len(submitted) != 6:
+                raise HTTPException(status_code=422, detail="Enter the 6-digit numeric OTP.")
+
+            expected_hash = row.otp_hash or ""
+            actual_hash = _hash_otp(secret_key, purpose, target, row.salt or "", submitted)
+            if not hmac.compare_digest(actual_hash, expected_hash):
+                attempts += 1
+                row.attempts = attempts
+                if attempts >= OTP_MAX_ATTEMPTS:
+                    row.consumed = True
+                mismatch_remaining = max(0, OTP_MAX_ATTEMPTS - attempts)
+            else:
+                row.verified = True
+                if consume_immediately:
+                    row.consumed = True
+                verified_record = _otp_row_to_dict(row)
+
+        if mismatch_remaining is not None:
+            if mismatch_remaining == 0:
+                raise HTTPException(status_code=429, detail="Too many incorrect OTP attempts. Please request a new OTP.")
+            raise HTTPException(status_code=400, detail=f"Incorrect OTP. {mismatch_remaining} attempt(s) remaining.")
+        return verified_record or {}
+
     challenges_path = data_dir / "otp_challenges.json"
     store = _load_json_store(challenges_path)
-    key = f"{purpose}:{channel}:{target.lower()}"
     record = store.get(key)
 
     if not record or record.get("consumed"):
         raise HTTPException(status_code=400, detail="No active OTP found. Please request a new verification code.")
 
-    now = int(time.time())
     if now > int(record.get("expires_at", 0)):
         raise HTTPException(status_code=400, detail="Your OTP has expired. Please click Resend OTP.")
 
@@ -1070,6 +1203,21 @@ def verify_and_consume_reset_token(
     except Exception as exc:
         raise HTTPException(status_code=400, detail="Invalid password reset token.") from exc
 
+    if is_database_configured():
+        with session_scope() as session:
+            row = session.execute(
+                select(OtpRecordModel).where(
+                    OtpRecordModel.challenge_id == challenge_id,
+                    OtpRecordModel.purpose == "reset",
+                )
+            ).scalar_one_or_none()
+            if not row:
+                raise HTTPException(status_code=400, detail="Verification session not found. Please start password reset again.")
+            if not row.verified or row.consumed:
+                raise HTTPException(status_code=400, detail="This OTP reset session has already been used or invalidated.")
+            row.consumed = True
+        return email
+
     challenges_path = data_dir / "otp_challenges.json"
     store = _load_json_store(challenges_path)
     matched_key = None
@@ -1088,18 +1236,55 @@ def verify_and_consume_reset_token(
 
 
 def save_pending_registration(data_dir: Path, email_key: str, pending_payload: Dict[str, Any]) -> None:
+    now = int(time.time())
+    if is_database_configured():
+        mobile_val = normalize_indian_mobile(str(pending_payload.get("mobile") or "")) or None
+        payload = {**pending_payload, "created_at": now}
+        with session_scope() as session:
+            session.execute(delete(PendingRegistrationModel).where(PendingRegistrationModel.created_at_ts < now - 3600))
+            row = session.get(PendingRegistrationModel, email_key.strip().lower())
+            if row:
+                row.mobile = mobile_val
+                row.payload_json = payload
+                row.created_at_ts = now
+            else:
+                session.add(
+                    PendingRegistrationModel(
+                        email=email_key.strip().lower(),
+                        mobile=mobile_val,
+                        payload_json=payload,
+                        created_at_ts=now,
+                    )
+                )
+        return
+
     path = data_dir / "pending_registrations.json"
     store = _load_json_store(path)
-    now = int(time.time())
     store = {k: v for k, v in store.items() if now - int(v.get("created_at", 0)) < 3600}
     store[email_key] = {**pending_payload, "created_at": now}
     _atomic_write_json(path, store)
 
 
 def pop_pending_registration(data_dir: Path, identifier: str) -> Optional[Dict[str, Any]]:
+    ident = identifier.strip().lower()
+    if is_database_configured():
+        norm_mob = normalize_indian_mobile(ident)
+        with session_scope() as session:
+            row = session.execute(
+                select(PendingRegistrationModel).where(
+                    (PendingRegistrationModel.email == ident)
+                    | (PendingRegistrationModel.mobile == ident)
+                    | (PendingRegistrationModel.mobile == norm_mob)
+                )
+            ).scalar_one_or_none()
+            if not row:
+                return None
+            payload = dict(row.payload_json or {})
+            session.delete(row)
+            return payload
+
     path = data_dir / "pending_registrations.json"
     store = _load_json_store(path)
-    ident = identifier.strip().lower()
     found_key = None
     found_val = None
     for k, v in store.items():
@@ -1114,9 +1299,21 @@ def pop_pending_registration(data_dir: Path, identifier: str) -> Optional[Dict[s
 
 
 def peek_pending_registration(data_dir: Path, identifier: str) -> Optional[Dict[str, Any]]:
+    ident = identifier.strip().lower()
+    if is_database_configured():
+        norm_mob = normalize_indian_mobile(ident)
+        with session_scope() as session:
+            row = session.execute(
+                select(PendingRegistrationModel).where(
+                    (PendingRegistrationModel.email == ident)
+                    | (PendingRegistrationModel.mobile == ident)
+                    | (PendingRegistrationModel.mobile == norm_mob)
+                )
+            ).scalar_one_or_none()
+            return dict(row.payload_json or {}) if row else None
+
     path = data_dir / "pending_registrations.json"
     store = _load_json_store(path)
-    ident = identifier.strip().lower()
     for k, v in store.items():
         if k == ident or v.get("email") == ident or v.get("mobile") == ident:
             return v
