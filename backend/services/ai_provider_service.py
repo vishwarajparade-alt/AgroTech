@@ -8,7 +8,7 @@ Supports:
    - `llava:7b`: Crop image understanding
    - `agrotech-farmer`: Future fine-tuned custom AgroTech Indian agriculture model slot
 2. Cloud AI Providers (preserved cleanly for production & ₹0 free-tier fallback):
-   - Cloudflare Workers AI (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, default text chat `@cf/meta/llama-3.2-3b-instruct`)
+   - Cloudflare Workers AI (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, default text chat `@cf/google/gemma-4-26b-a4b-it`)
    - Google Gemini API (`GEMINI_API_KEY`, crop image vision + Marathi/Hindi/English fallback)
    - OpenAI API (`OPENAI_API_KEY`)
    - Hugging Face Inference Router (`HF_TOKEN`)
@@ -87,11 +87,11 @@ class AIProviderError(Exception):
 
 MODEL_CATALOG: List[Dict[str, Any]] = [
     {
-        "id": "cloudflare:@cf/meta/llama-3.2-3b-instruct",
+        "id": "cloudflare:@cf/google/gemma-4-26b-a4b-it",
         "provider": "cloudflare",
-        "model": "@cf/meta/llama-3.2-3b-instruct",
-        "label": "Llama 3.2 3B (Cloudflare)",
-        "description": "Free-tier open-weight agricultural chat via Cloudflare Workers AI (English & Hindi).",
+        "model": "@cf/google/gemma-4-26b-a4b-it",
+        "label": "Gemma 4 26B (Cloudflare)",
+        "description": "Free-tier multilingual agricultural chat via Cloudflare Workers AI (English, Hindi & Marathi).",
         "supports_vision": False,
         "supports_streaming": True,
     },
@@ -176,7 +176,7 @@ def _get_runtime_keys() -> Dict[str, Any]:
     sync_backend_env()
     cf_account_id = _clean_env("CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_ACCOUNT_ID)
     cf_api_token = _clean_env("CLOUDFLARE_API_TOKEN", CLOUDFLARE_API_TOKEN)
-    cf_model = _clean_env("CLOUDFLARE_MODEL", CLOUDFLARE_MODEL) or "@cf/meta/llama-3.2-3b-instruct"
+    cf_model = _clean_env("CLOUDFLARE_MODEL", CLOUDFLARE_MODEL) or "@cf/google/gemma-4-26b-a4b-it"
     gemini_key = _clean_env("GEMINI_API_KEY", GEMINI_API_KEY)
     openai_key = _clean_env("OPENAI_API_KEY", OPENAI_API_KEY)
     hf_token = _clean_env("HF_TOKEN", HF_TOKEN)
@@ -1307,6 +1307,13 @@ def _classify_http_status(provider: str, status_code: int, body_text: str) -> AI
             status_code=429,
             provider=provider,
         )
+    if status_code == 410 or (provider == "cloudflare" and err_code == 5028):
+        return AIProviderError(
+            f"{label} model endpoint is deprecated or retired (410/5028). Update CLOUDFLARE_MODEL or use Gemini.",
+            code="MODEL_DEPRECATED",
+            status_code=502,
+            provider=provider,
+        )
     if status_code == 404:
         return AIProviderError(
             f"{label} model endpoint returned 404 ({safe_msg or 'model not found'}).",
@@ -1660,13 +1667,15 @@ async def _stream_openai_compatible(
     temperature: float,
     max_tokens: Optional[int] = None,
 ) -> AsyncIterator[str]:
-    payload = {
+    payload: Dict[str, Any] = {
         "model": model,
         "messages": _openai_messages(system_prompt, user_prompt, history, image_attachments if provider == "openai" else None),
         "stream": True,
         "temperature": temperature,
         "max_tokens": max_tokens or 1600,
     }
+    if provider == "cloudflare" and "gemma-4" in (model or "").lower():
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
             async with client.stream(

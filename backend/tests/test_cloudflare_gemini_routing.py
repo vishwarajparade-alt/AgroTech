@@ -1,7 +1,7 @@
 """Offline unit & API tests for ₹0 Cloudflare Workers AI + Gemini 3.x routing.
 
 Covers:
-1. Default production routing (OLLAMA_ENABLED=false): Cloudflare (@cf/meta/llama-3.2-3b-instruct) primary text chat.
+1. Default production routing (OLLAMA_ENABLED=false): Cloudflare (@cf/google/gemma-4-26b-a4b-it) primary text chat.
 2. Gemini 3.x model plan (gemini-3.5-flash-lite & gemini-3.8-flash; no reliance on deprecated gemini-2.5-flash).
 3. Vision isolation: image attachments in chat & generate_vision_json() route to Gemini Vision, never Cloudflare.
 4. Pre-token fallback: Cloudflare 429 quota / 5xx before first token falls back to Gemini cleanly.
@@ -70,7 +70,7 @@ def _cloud_env(overrides: Dict[str, str] | None = None):
         "OLLAMA_ENABLED": "false",
         "CLOUDFLARE_ACCOUNT_ID": "cfacct1234567890abcdef",
         "CLOUDFLARE_API_TOKEN": "cf_secret_token_do_not_leak",
-        "CLOUDFLARE_MODEL": "@cf/meta/llama-3.2-3b-instruct",
+        "CLOUDFLARE_MODEL": "@cf/google/gemma-4-26b-a4b-it",
         "GEMINI_API_KEY": "gemini_secret_key_do_not_leak",
         "GEMINI_MODEL": "gemini-3.5-flash-lite",
         "OPENAI_API_KEY": "",
@@ -88,13 +88,14 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(status["configured"])
         self.assertEqual(status["active_primary_provider"], "cloudflare")
-        self.assertEqual(status["active_default_model"], "cloudflare:@cf/meta/llama-3.2-3b-instruct")
+        self.assertEqual(status["active_default_model"], "cloudflare:@cf/google/gemma-4-26b-a4b-it")
         self.assertTrue(status["providers"]["cloudflare"]["configured"])
         self.assertTrue(status["providers"]["gemini"]["configured"])
         self.assertEqual(status["providers"]["gemini"]["default_model"], "gemini-3.5-flash-lite")
 
         model_ids = {m["id"] for m in status["models"]}
-        self.assertIn("cloudflare:@cf/meta/llama-3.2-3b-instruct", model_ids)
+        self.assertIn("cloudflare:@cf/google/gemma-4-26b-a4b-it", model_ids)
+        self.assertNotIn("cloudflare:@cf/meta/llama-3.2-3b-instruct", model_ids)
         self.assertIn("gemini:gemini-3.5-flash-lite", model_ids)
         self.assertIn("gemini:gemini-3.8-flash", model_ids)
         self.assertNotIn("gemini:gemini-2.5-flash", model_ids)
@@ -164,13 +165,14 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual("".join(e["delta"] for e in events), "Sow rabi onion with drip irrigation.")
         self.assertTrue(all(e["provider"] == "cloudflare" for e in events))
-        self.assertEqual(events[0]["model_id"], "cloudflare:@cf/meta/llama-3.2-3b-instruct")
+        self.assertEqual(events[0]["model_id"], "cloudflare:@cf/google/gemma-4-26b-a4b-it")
         self.assertEqual(
             captured[0]["url"],
             "https://api.cloudflare.com/client/v4/accounts/cfacct1234567890abcdef/ai/v1/chat/completions",
         )
         self.assertEqual(captured[0]["headers"]["Authorization"], "Bearer cf_secret_token_do_not_leak")
         self.assertTrue(captured[0]["json"]["stream"])
+        self.assertEqual(captured[0]["json"].get("chat_template_kwargs"), {"enable_thinking": False})
 
     async def test_pre_token_cloudflare_429_falls_back_to_gemini(self):
         called_urls: List[str] = []
@@ -285,7 +287,7 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
                     system_prompt="Sys",
                     user_prompt="Question",
                     history=[],
-                    requested_model="cloudflare:@cf/meta/llama-3.2-3b-instruct",
+                    requested_model="cloudflare:@cf/google/gemma-4-26b-a4b-it",
                 ):
                     pass
         self.assertEqual(ctx.exception.code, "RATE_LIMITED")
@@ -337,7 +339,7 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
                         system_prompt="Sys",
                         user_prompt="Question",
                         history=[],
-                        requested_model="cloudflare:@cf/meta/llama-3.2-3b-instruct",
+                        requested_model="cloudflare:@cf/google/gemma-4-26b-a4b-it",
                     ):
                         pass
         finally:
@@ -462,7 +464,7 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
                     system_prompt="Sys",
                     user_prompt="Check photo",
                     history=[],
-                    requested_model="cloudflare:@cf/meta/llama-3.2-3b-instruct",
+                    requested_model="cloudflare:@cf/google/gemma-4-26b-a4b-it",
                     image_attachments=[{"mime_type": "image/jpeg", "base64": "aGVsbG8="}],
                 ):
                     pass
@@ -518,7 +520,7 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
         # 1. Explicit 3036 -> RATE_LIMITED (429), no Gemini fallback, no secrets
         with _cloud_env(), mock.patch("httpx.AsyncClient", _make_err_client(429, body_3036)), mock.patch.object(aps, "_stream_gemini") as gem_spy:
             with self.assertRaises(aps.AIProviderError) as e3036:
-                async for _ in aps.stream_ai_completion("Sys", "Q", [], requested_model="cloudflare:@cf/meta/llama-3.2-3b-instruct"):
+                async for _ in aps.stream_ai_completion("Sys", "Q", [], requested_model="cloudflare:@cf/google/gemma-4-26b-a4b-it"):
                     pass
         self.assertEqual(e3036.exception.code, "RATE_LIMITED")
         self.assertEqual(e3036.exception.status_code, 429)
@@ -529,7 +531,7 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
         # 2. Explicit 3040 -> CAPACITY_EXCEEDED (503), no Gemini fallback, no account ID leak
         with _cloud_env(), mock.patch("httpx.AsyncClient", _make_err_client(429, body_3040)), mock.patch.object(aps, "_stream_gemini") as gem_spy:
             with self.assertRaises(aps.AIProviderError) as e3040:
-                async for _ in aps.stream_ai_completion("Sys", "Q", [], requested_model="cloudflare:@cf/meta/llama-3.2-3b-instruct"):
+                async for _ in aps.stream_ai_completion("Sys", "Q", [], requested_model="cloudflare:@cf/google/gemma-4-26b-a4b-it"):
                     pass
         self.assertEqual(e3040.exception.code, "CAPACITY_EXCEEDED")
         self.assertEqual(e3040.exception.status_code, 503)
@@ -569,7 +571,7 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
         # Pre-token timeout in explicit mode fails cleanly without Gemini
         with _cloud_env(), mock.patch("httpx.AsyncClient", _PreTokenTimeoutClient), mock.patch.object(aps, "_stream_gemini") as gem_spy:
             with self.assertRaises(aps.AIProviderError) as ctx_exp:
-                async for _ in aps.stream_ai_completion("Sys", "Q", [], requested_model="cloudflare:@cf/meta/llama-3.2-3b-instruct"):
+                async for _ in aps.stream_ai_completion("Sys", "Q", [], requested_model="cloudflare:@cf/google/gemma-4-26b-a4b-it"):
                     pass
         self.assertEqual(ctx_exp.exception.code, "TIMEOUT")
         self.assertEqual(ctx_exp.exception.status_code, 504)
@@ -696,6 +698,57 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(res_none.status_code, 200)
         self.assertEqual(res_none.json()["status"], "vision_model_unavailable")
+
+    async def test_cloudflare_410_5028_and_retired_llama32_rejection(self):
+        # 1. Explicit request for retired Llama 3.2 3B fails strictly pre-network
+        with _cloud_env():
+            with self.assertRaises(aps.AIProviderError) as ret_err:
+                async for _ in aps.stream_ai_completion(
+                    "Sys", "Q", [], requested_model="cloudflare:@cf/meta/llama-3.2-3b-instruct"
+                ):
+                    pass
+        self.assertEqual(ret_err.exception.code, "MODEL_UNAVAILABLE")
+        self.assertEqual(ret_err.exception.status_code, 503)
+
+        body_5028 = json.dumps({
+            "success": False,
+            "errors": [{"code": 5028, "message": "Model retired cfacct1234567890abcdef cf_secret_token_do_not_leak"}],
+        })
+
+        class _GoneClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            def stream(self, method, url, **kwargs):
+                if "api.cloudflare.com" in url:
+                    return _FakeAsyncStreamResponse(410, [], body_text=body_5028)
+                return _FakeAsyncStreamResponse(
+                    200,
+                    ['data: {"candidates":[{"content":{"parts":[{"text":"Gemini fallback after 410"}]}}]}'],
+                )
+
+        # 2. Explicit Cloudflare 410 / 5028 raises MODEL_DEPRECATED (502) without switching to Gemini
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _GoneClient), mock.patch.object(aps, "_stream_gemini") as gem_spy:
+            with self.assertRaises(aps.AIProviderError) as dep_err:
+                async for _ in aps.stream_ai_completion(
+                    "Sys", "Q", [], requested_model="cloudflare:@cf/google/gemma-4-26b-a4b-it"
+                ):
+                    pass
+        self.assertEqual(dep_err.exception.code, "MODEL_DEPRECATED")
+        self.assertEqual(dep_err.exception.status_code, 502)
+        self.assertIn("410/5028", dep_err.exception.message)
+        self.assertNotIn("cfacct1234567890abcdef", dep_err.exception.message)
+        self.assertNotIn("cf_secret_token_do_not_leak", dep_err.exception.message)
+        self.assertFalse(gem_spy.called)
+
+        # 3. Default auto chat (requested_model=None) falls back cleanly pre-token to Gemini
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _GoneClient):
+            events = [e async for e in aps.stream_ai_completion("Sys", "Q", [], requested_model=None)]
+        self.assertEqual(events[0]["provider"], "gemini")
+        self.assertEqual(events[0]["delta"], "Gemini fallback after 410")
 
 
 if __name__ == "__main__":

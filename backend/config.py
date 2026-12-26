@@ -26,8 +26,8 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
 CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
 CLOUDFLARE_MODEL = (
-    os.getenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.2-3b-instruct").strip()
-    or "@cf/meta/llama-3.2-3b-instruct"
+    os.getenv("CLOUDFLARE_MODEL", "@cf/google/gemma-4-26b-a4b-it").strip()
+    or "@cf/google/gemma-4-26b-a4b-it"
 )
 
 GEMINI_MODEL = (

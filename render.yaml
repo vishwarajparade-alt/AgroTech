@@ -46,7 +46,7 @@ services:
       - key: CLOUDFLARE_API_TOKEN
         sync: false
       - key: CLOUDFLARE_MODEL
-        value: "@cf/meta/llama-3.2-3b-instruct"
+        value: "@cf/google/gemma-4-26b-a4b-it"
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
