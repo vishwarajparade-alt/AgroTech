@@ -70,7 +70,8 @@ export async function getChatEngineStatus() {
       active_default_model: null,
       providers: {
         ollama: { enabled: false, configured: false, reachable: false, default_model: 'llama3.2:3b' },
-        gemini: { configured: false, default_model: 'gemini-2.5-flash' },
+        cloudflare: { configured: false, default_model: '@cf/meta/llama-3.2-3b-instruct' },
+        gemini: { configured: false, default_model: 'gemini-3.5-flash-lite' },
         openai: { configured: false, default_model: 'gpt-4o-mini' },
         huggingface: { configured: false, default_model: 'Qwen/Qwen2.5-7B-Instruct' },
       },

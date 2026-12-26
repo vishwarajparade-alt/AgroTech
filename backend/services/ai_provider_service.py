@@ -7,8 +7,9 @@ Supports:
    - `llama3.1:8b`: Detailed reasoning & planning
    - `llava:7b`: Crop image understanding
    - `agrotech-farmer`: Future fine-tuned custom AgroTech Indian agriculture model slot
-2. Cloud AI Providers (preserved cleanly for production & fallback):
-   - Google Gemini API (`GEMINI_API_KEY`)
+2. Cloud AI Providers (preserved cleanly for production & ₹0 free-tier fallback):
+   - Cloudflare Workers AI (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`, default text chat `@cf/meta/llama-3.2-3b-instruct`)
+   - Google Gemini API (`GEMINI_API_KEY`, crop image vision + Marathi/Hindi/English fallback)
    - OpenAI API (`OPENAI_API_KEY`)
    - Hugging Face Inference Router (`HF_TOKEN`)
 
@@ -25,6 +26,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -33,6 +35,9 @@ import httpx
 from fastapi import HTTPException
 
 from config import (
+    CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN,
+    CLOUDFLARE_MODEL,
     GEMINI_API_KEY,
     GEMINI_MODEL,
     HF_MODEL,
@@ -82,29 +87,29 @@ class AIProviderError(Exception):
 
 MODEL_CATALOG: List[Dict[str, Any]] = [
     {
-        "id": "gemini:gemini-2.5-flash",
+        "id": "cloudflare:@cf/meta/llama-3.2-3b-instruct",
+        "provider": "cloudflare",
+        "model": "@cf/meta/llama-3.2-3b-instruct",
+        "label": "Llama 3.2 3B (Cloudflare)",
+        "description": "Free-tier open-weight agricultural chat via Cloudflare Workers AI (English & Hindi).",
+        "supports_vision": False,
+        "supports_streaming": True,
+    },
+    {
+        "id": "gemini:gemini-3.5-flash-lite",
         "provider": "gemini",
-        "model": "gemini-2.5-flash",
-        "label": "Gemini 2.5 Flash",
-        "description": "Fast multimodal model for English, Hindi & Marathi.",
+        "model": "gemini-3.5-flash-lite",
+        "label": "Gemini 3.5 Flash-Lite",
+        "description": "Fast free-tier multimodal model for crop image vision & Marathi/Hindi/English fallback.",
         "supports_vision": True,
         "supports_streaming": True,
     },
     {
-        "id": "gemini:gemini-2.5-pro",
+        "id": "gemini:gemini-3.8-flash",
         "provider": "gemini",
-        "model": "gemini-2.5-pro",
-        "label": "Gemini 2.5 Pro",
-        "description": "Deep agronomic reasoning & complex planning.",
-        "supports_vision": True,
-        "supports_streaming": True,
-    },
-    {
-        "id": "gemini:gemini-2.0-flash",
-        "provider": "gemini",
-        "model": "gemini-2.0-flash",
-        "label": "Gemini 2.0 Flash",
-        "description": "Reliable general agricultural assistant.",
+        "model": "gemini-3.8-flash",
+        "label": "Gemini 3.8 Flash",
+        "description": "High-intelligence multimodal Gemini model for visual leaf analysis & complex farming Q&A.",
         "supports_vision": True,
         "supports_streaming": True,
     },
@@ -161,13 +166,21 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _validate_cloudflare_account_id(account_id: str) -> bool:
+    """Validate Cloudflare Account ID format without logging or exposing the identifier."""
+    cleaned = (account_id or "").strip()
+    return bool(re.fullmatch(r"[A-Za-z0-9_-]{8,64}", cleaned))
+
+
 def _get_runtime_keys() -> Dict[str, Any]:
     sync_backend_env()
+    cf_account_id = _clean_env("CLOUDFLARE_ACCOUNT_ID", CLOUDFLARE_ACCOUNT_ID)
+    cf_api_token = _clean_env("CLOUDFLARE_API_TOKEN", CLOUDFLARE_API_TOKEN)
+    cf_model = _clean_env("CLOUDFLARE_MODEL", CLOUDFLARE_MODEL) or "@cf/meta/llama-3.2-3b-instruct"
     gemini_key = _clean_env("GEMINI_API_KEY", GEMINI_API_KEY)
     openai_key = _clean_env("OPENAI_API_KEY", OPENAI_API_KEY)
     hf_token = _clean_env("HF_TOKEN", HF_TOKEN)
-    raw_gemini_model = _clean_env("GEMINI_MODEL", GEMINI_MODEL)
-    gemini_model = "gemini-2.5-flash" if not raw_gemini_model or raw_gemini_model == "gemini-3.8-flash" else raw_gemini_model
+    gemini_model = _clean_env("GEMINI_MODEL", GEMINI_MODEL) or "gemini-3.5-flash-lite"
     openai_model = _clean_env("OPENAI_MODEL", OPENAI_MODEL) or "gpt-4o-mini"
     hf_model = _clean_env("HF_MODEL", HF_MODEL) or "Qwen/Qwen2.5-7B-Instruct"
 
@@ -187,6 +200,9 @@ def _get_runtime_keys() -> Dict[str, Any]:
     ollama_allowed = [m.strip() for m in raw_allowed.split(",") if m.strip()]
 
     return {
+        "cloudflare_account_id": cf_account_id,
+        "cloudflare_api_token": cf_api_token,
+        "cloudflare_model": cf_model,
         "gemini_key": gemini_key,
         "openai_key": openai_key,
         "hf_token": hf_token,
@@ -444,6 +460,37 @@ def get_ollama_health() -> Dict[str, Any]:
     }
 
 
+def is_cloudflare_configured() -> bool:
+    """Return True when Cloudflare Workers AI credentials pass non-empty syntax validation."""
+    keys = _get_runtime_keys()
+    return bool(keys["cloudflare_api_token"] and _validate_cloudflare_account_id(keys["cloudflare_account_id"]))
+
+
+def is_vision_provider_configured() -> bool:
+    """Return True when at least one backend image-capable diagnosis provider is configured."""
+    keys = _get_runtime_keys()
+    return bool(keys["gemini_key"] or keys["openai_key"] or keys["hf_token"])
+
+
+def _gemini_generation_config(
+    model: str,
+    *,
+    temperature: Optional[float] = None,
+    max_output_tokens: Optional[int] = None,
+    response_mime_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build Gemini generationConfig while omitting unsupported sampling flags on Flash-Lite models."""
+    cfg: Dict[str, Any] = {}
+    is_flash_lite = "flash-lite" in (model or "").lower()
+    if temperature is not None and not is_flash_lite:
+        cfg["temperature"] = temperature
+    if max_output_tokens is not None:
+        cfg["maxOutputTokens"] = max_output_tokens
+    if response_mime_type:
+        cfg["responseMimeType"] = response_mime_type
+    return cfg
+
+
 def _provider_configured(provider: str, keys: Dict[str, Any], ollama_probe: Optional[Dict[str, Any]] = None) -> bool:
     if provider == "ollama":
         mode, url_ok, _, _ = _ollama_mode(keys)
@@ -453,6 +500,8 @@ def _provider_configured(provider: str, keys: Dict[str, Any], ollama_probe: Opti
             return False
         probe = ollama_probe if ollama_probe is not None else _probe_ollama(keys)
         return bool(probe["enabled"] and probe["reachable"] and probe["installed_models"])
+    if provider == "cloudflare":
+        return bool(keys["cloudflare_api_token"] and _validate_cloudflare_account_id(keys["cloudflare_account_id"]))
     if provider == "gemini":
         return bool(keys["gemini_key"])
     if provider == "openai":
@@ -491,6 +540,7 @@ def get_ai_engine_status() -> Dict[str, Any]:
     installed_ollama = ollama_probe["installed_models"]
     remote_allowlist = _remote_ollama_allowlist(keys) if mode == "remote_serverless" else []
 
+    default_cloudflare_id = f"cloudflare:{keys['cloudflare_model']}"
     default_gemini_id = f"gemini:{keys['gemini_model']}"
     default_openai_id = f"openai:{keys['openai_model']}"
     default_hf_id = f"huggingface:{keys['hf_model']}"
@@ -697,12 +747,13 @@ def get_ai_engine_status() -> Dict[str, Any]:
         item["available"] = avail
         item["reachable"] = avail
         item["on_demand"] = False
-        item["recommended"] = item["id"] in (default_gemini_id, default_openai_id, default_hf_id)
+        item["recommended"] = item["id"] in (default_cloudflare_id, default_gemini_id, default_openai_id, default_hf_id)
         item["status_label"] = "Ready" if avail else "Key missing"
         seen_ids.add(item["id"])
         models.append(item)
 
     custom_entries = [
+        ("cloudflare", keys["cloudflare_model"], f"Cloudflare ({keys['cloudflare_model']})", False),
         ("gemini", keys["gemini_model"], f"Gemini ({keys['gemini_model']})", True),
         ("openai", keys["openai_model"], f"OpenAI ({keys['openai_model']})", True),
         ("huggingface", keys["hf_model"], f"HF ({keys['hf_model']})", False),
@@ -755,9 +806,12 @@ def get_ai_engine_status() -> Dict[str, Any]:
         active_default = f"ollama:{preferred_remote}"
         active_provider = "ollama"
 
+    cf_configured = _provider_configured("cloudflare", keys, ollama_probe)
     if not active_default:
         active_default = (
-            default_gemini_id
+            default_cloudflare_id
+            if cf_configured
+            else default_gemini_id
             if keys["gemini_key"]
             else default_openai_id
             if keys["openai_key"]
@@ -766,7 +820,9 @@ def get_ai_engine_status() -> Dict[str, Any]:
             else None
         )
         active_provider = (
-            "gemini"
+            "cloudflare"
+            if cf_configured
+            else "gemini"
             if keys["gemini_key"]
             else "openai"
             if keys["openai_key"]
@@ -839,6 +895,7 @@ def get_ai_engine_status() -> Dict[str, Any]:
                 ),
                 **({"error": ollama_probe["error"]} if ollama_probe["error"] else {}),
             },
+            "cloudflare": {"configured": cf_configured, "default_model": keys["cloudflare_model"]},
             "gemini": {"configured": bool(keys["gemini_key"]), "default_model": keys["gemini_model"]},
             "openai": {"configured": bool(keys["openai_key"]), "default_model": keys["openai_model"]},
             "huggingface": {"configured": bool(keys["hf_token"]), "default_model": keys["hf_model"]},
@@ -957,8 +1014,11 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
             for candidate in ordered_remote:
                 configured_defaults.append(("ollama", candidate))
 
+    cf_ready = _provider_configured("cloudflare", keys, ollama_probe)
+    if cf_ready and not needs_vision:
+        configured_defaults.append(("cloudflare", keys["cloudflare_model"]))
     if keys["gemini_key"]:
-        for g_mod in (keys["gemini_model"], "gemini-2.5-flash", "gemini-2.0-flash"):
+        for g_mod in (keys["gemini_model"], "gemini-3.5-flash-lite", "gemini-3.8-flash"):
             if ("gemini", g_mod) not in configured_defaults:
                 configured_defaults.append(("gemini", g_mod))
     if keys["openai_key"]:
@@ -966,15 +1026,17 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
     if keys["hf_token"] and not needs_vision:
         configured_defaults.append(("huggingface", keys["hf_model"]))
 
-    any_cloud = any([keys["gemini_key"], keys["openai_key"], keys["hf_token"]])
+    any_cloud = any([cf_ready, keys["gemini_key"], keys["openai_key"], keys["hf_token"]])
 
     # Approved cloud model allowlist (catalog + server env defaults)
     approved_cloud: Dict[str, set[str]] = {
+        "cloudflare": {e["model"] for e in MODEL_CATALOG if e["provider"] == "cloudflare"} | {keys["cloudflare_model"]},
         "gemini": {e["model"] for e in MODEL_CATALOG if e["provider"] == "gemini"} | {keys["gemini_model"]},
         "openai": {e["model"] for e in MODEL_CATALOG if e["provider"] == "openai"} | {keys["openai_model"]},
         "huggingface": {e["model"] for e in MODEL_CATALOG if e["provider"] == "huggingface"} | {keys["hf_model"]},
     }
     vision_capable_cloud: Dict[str, set[str]] = {
+        "cloudflare": set(),
         "gemini": {e["model"] for e in MODEL_CATALOG if e["provider"] == "gemini" and e.get("supports_vision")} | {keys["gemini_model"]},
         "openai": {e["model"] for e in MODEL_CATALOG if e["provider"] == "openai" and e.get("supports_vision")} | {keys["openai_model"]},
         "huggingface": set(),
@@ -992,7 +1054,7 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
             *{m.lower() for m in installed_ollama},
             *{m.lower() for m in remote_allowlist},
         }
-        if ":" in raw and raw.split(":", 1)[0].lower() in {"ollama", "gemini", "openai", "huggingface"}:
+        if ":" in raw and raw.split(":", 1)[0].lower() in {"ollama", "cloudflare", "gemini", "openai", "huggingface"}:
             req_provider, req_name = raw.split(":", 1)
             req_provider = req_provider.lower()
             req_name = req_name.strip()
@@ -1004,6 +1066,8 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
                 or _match_ollama_tag(raw, remote_allowlist, allow_family_prefix=False)
             ):
                 req_provider = "ollama"
+            elif raw in approved_cloud["cloudflare"]:
+                req_provider = "cloudflare"
             elif raw in approved_cloud["gemini"]:
                 req_provider = "gemini"
             elif raw in approved_cloud["openai"]:
@@ -1095,6 +1159,7 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
             )
         if not _provider_configured(req_provider, keys, ollama_probe):
             env_hint = {
+                "cloudflare": "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN",
                 "gemini": "GEMINI_API_KEY",
                 "openai": "OPENAI_API_KEY",
                 "huggingface": "HF_TOKEN",
@@ -1108,7 +1173,7 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
             )
         if needs_vision and req_name not in vision_capable_cloud.get(req_provider, set()):
             raise AIProviderError(
-                f"Selected model '{raw}' does not support image analysis. Choose LLaVA 7B, Gemini, or OpenAI.",
+                f"Selected model '{raw}' does not support image analysis. Choose Gemini Vision, OpenAI, or LLaVA 7B.",
                 code="MODEL_UNAVAILABLE",
                 status_code=503,
                 provider=req_provider,
@@ -1140,46 +1205,102 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
             )
         if needs_vision:
             raise AIProviderError(
-                "Crop image understanding requires a vision model (install Ollama `llava:7b`, or set `GEMINI_API_KEY` / `OPENAI_API_KEY`).",
+                "Crop image analysis is temporarily unavailable because no vision provider is configured (set GEMINI_API_KEY, OPENAI_API_KEY, or enable Ollama `llava:7b`).",
                 code="NO_VISION_PROVIDER",
                 status_code=503,
             )
         raise AIProviderError(
             "No AI chat provider is currently configured or reachable. "
-            "Enable local Ollama (`OLLAMA_ENABLED=true`) or set GEMINI_API_KEY, OPENAI_API_KEY, or HF_TOKEN.",
+            "Set CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN, configure GEMINI_API_KEY, or enable local Ollama (`OLLAMA_ENABLED=true`).",
             code="NO_AI_PROVIDER",
             status_code=503,
         )
     return configured_defaults
 
 
+def _redact_secrets(text: str) -> str:
+    """Scrub configured provider credentials or account identifiers from upstream error snippets."""
+    cleaned = text or ""
+    keys = _get_runtime_keys()
+    for secret_field in (
+        "cloudflare_api_token",
+        "cloudflare_account_id",
+        "gemini_key",
+        "openai_key",
+        "hf_token",
+        "ollama_api_key",
+    ):
+        val = str(keys.get(secret_field) or "").strip()
+        if val and val in cleaned:
+            cleaned = cleaned.replace(val, "[REDACTED]")
+    return cleaned
+
+
 def _classify_http_status(provider: str, status_code: int, body_text: str) -> AIProviderError:
     safe_msg = ""
+    err_code: Optional[int] = None
     try:
         parsed = json.loads(body_text)
         if isinstance(parsed, dict):
             err = parsed.get("error")
+            errors_list = parsed.get("errors")
             if isinstance(err, dict):
                 safe_msg = str(err.get("message") or err.get("status") or "")
+                raw_code = err.get("code")
+                if raw_code is not None and str(raw_code).isdigit():
+                    err_code = int(str(raw_code))
+            elif isinstance(errors_list, list) and errors_list and isinstance(errors_list[0], dict):
+                first = errors_list[0]
+                safe_msg = str(first.get("message") or "")
+                raw_code = first.get("code")
+                if raw_code is not None and str(raw_code).isdigit():
+                    err_code = int(str(raw_code))
             else:
                 safe_msg = str(err or parsed.get("message") or "")
     except Exception:
         safe_msg = ""
-    safe_msg = " ".join(safe_msg.split())[:200]
+    safe_msg = _redact_secrets(" ".join(safe_msg.split()))[:200]
+    lower_msg = safe_msg.lower()
 
     label = provider.title()
     if status_code in (401, 403) or (
         provider == "gemini"
         and status_code == 400
-        and any(tok in safe_msg.lower() for tok in ("api key", "api_key_invalid", "invalid argument"))
+        and any(tok in lower_msg for tok in ("api key", "api_key_invalid", "invalid argument"))
     ):
+        msg = (
+            "Cloudflare API credentials are invalid or lack Workers AI access. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN."
+            if provider == "cloudflare"
+            else f"{label} API key is invalid or unauthorized. Please check the server's {provider.upper()} API key configuration."
+        )
         return AIProviderError(
-            f"{label} API key is invalid or unauthorized. Please check the server's {provider.upper()} API key configuration.",
+            msg,
             code="AUTH_ERROR",
             status_code=502,
             provider=provider,
         )
-    if status_code == 429:
+    if status_code == 429 or (provider == "cloudflare" and err_code in (3036, 3040)):
+        if provider == "cloudflare":
+            if err_code == 3040 or "capacity" in lower_msg:
+                return AIProviderError(
+                    "Cloudflare Workers AI is temporarily out of capacity (3040). Please retry shortly or use Gemini.",
+                    code="CAPACITY_EXCEEDED",
+                    status_code=503,
+                    provider=provider,
+                )
+            if err_code == 3036 or "neuron" in lower_msg or "daily" in lower_msg:
+                return AIProviderError(
+                    "Cloudflare Workers AI free daily neuron quota (3036) is exhausted until 00:00 UTC.",
+                    code="RATE_LIMITED",
+                    status_code=429,
+                    provider=provider,
+                )
+            return AIProviderError(
+                "Cloudflare Workers AI rate limit reached. Please wait briefly or use Gemini.",
+                code="RATE_LIMITED",
+                status_code=429,
+                provider=provider,
+            )
         return AIProviderError(
             f"{label} API rate limit or quota reached. Please wait a few seconds or switch to another configured model.",
             code="RATE_LIMITED",
@@ -1267,10 +1388,11 @@ async def _stream_gemini(
     payload = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": _gemini_contents(user_prompt, history, image_attachments),
-        "generationConfig": {
-            "temperature": temperature,
-            "maxOutputTokens": max_tokens or 2048,
-        },
+        "generationConfig": _gemini_generation_config(
+            model,
+            temperature=temperature,
+            max_output_tokens=max_tokens or 2048,
+        ),
     }
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
@@ -1636,6 +1758,23 @@ async def stream_ai_completion(
                     max_tokens=max_tokens,
                     total_budget_seconds=remaining_budget,
                 )
+            elif provider == "cloudflare":
+                cf_url = (
+                    f"https://api.cloudflare.com/client/v4/accounts/"
+                    f"{keys['cloudflare_account_id']}/ai/v1/chat/completions"
+                )
+                gen = _stream_openai_compatible(
+                    "cloudflare",
+                    cf_url,
+                    keys["cloudflare_api_token"],
+                    model_name,
+                    system_prompt,
+                    user_prompt,
+                    history,
+                    None,
+                    temperature,
+                    max_tokens=max_tokens,
+                )
             elif provider == "gemini":
                 gen = _stream_gemini(
                     keys["gemini_key"],
@@ -1708,8 +1847,8 @@ async def stream_ai_completion(
                 exc.code,
                 exc.status_code,
             )
-            if emitted_any or exc.code == "TIMEOUT":
-                # Never splice providers mid-answer or fall back after hitting total budget timeout
+            if emitted_any or (exc.code == "TIMEOUT" and provider == "ollama"):
+                # Never splice providers mid-answer or bypass Ollama timeout budgets
                 raise exc
             if exc.code == "AUTH_ERROR":
                 failed_auth_providers.add(provider)
@@ -1802,31 +1941,45 @@ async def generate_vision_json(
     b64 = base64.b64encode(image_bytes).decode("ascii")
 
     if keys["gemini_key"]:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{keys['gemini_model']}:generateContent"
-        payload = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": prompt},
-                        {"inline_data": {"mime_type": mime_type, "data": b64}},
-                    ],
-                }
-            ],
-            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-        }
-        try:
-            async with httpx.AsyncClient(timeout=35.0) as client:
-                res = await client.post(url, headers={"x-goog-api-key": keys["gemini_key"]}, json=payload)
-            if res.status_code == 200:
-                parts = (res.json().get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-                raw_txt = "".join(p.get("text", "") for p in parts if p.get("text")).strip()
-                parsed = json.loads(raw_txt)
-                if isinstance(parsed, dict):
-                    parsed["model"] = f"Gemini Vision · {keys['gemini_model']}"
-                    return parsed
-        except Exception as exc:
-            logger.warning("Gemini vision JSON call failed: %s", type(exc).__name__)
+        gemini_vision_candidates = []
+        for candidate in (keys["gemini_model"], "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+            if candidate and candidate not in gemini_vision_candidates:
+                gemini_vision_candidates.append(candidate)
+
+        base_contents = [
+            {
+                "role": "user",
+                "parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": mime_type, "data": b64}},
+                ],
+            }
+        ]
+        for g_model in gemini_vision_candidates:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{g_model}:generateContent"
+            payload = {
+                "contents": base_contents,
+                "generationConfig": _gemini_generation_config(
+                    g_model,
+                    temperature=0.1,
+                    response_mime_type="application/json",
+                ),
+            }
+            try:
+                async with httpx.AsyncClient(timeout=35.0) as client:
+                    res = await client.post(url, headers={"x-goog-api-key": keys["gemini_key"]}, json=payload)
+                if res.status_code == 200:
+                    parts = (res.json().get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+                    raw_txt = "".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                    parsed = json.loads(raw_txt)
+                    if isinstance(parsed, dict):
+                        parsed["model"] = f"Gemini Vision · {g_model}"
+                        return parsed
+                logger.warning("Gemini vision unavailable | model=%s status=%d", g_model, res.status_code)
+                if res.status_code in (401, 403):
+                    break
+            except Exception as exc:
+                logger.warning("Gemini vision request failed | model=%s error=%s", g_model, type(exc).__name__)
 
     if keys["openai_key"]:
         payload = {

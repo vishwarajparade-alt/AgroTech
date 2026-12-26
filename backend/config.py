@@ -23,12 +23,16 @@ GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini").strip() or "gpt-4o-mini"
 
-_RAW_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
-# Guard against deprecated/nonexistent legacy default "gemini-3.8-flash"
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+CLOUDFLARE_MODEL = (
+    os.getenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.2-3b-instruct").strip()
+    or "@cf/meta/llama-3.2-3b-instruct"
+)
+
 GEMINI_MODEL = (
-    "gemini-2.5-flash"
-    if not _RAW_GEMINI_MODEL or _RAW_GEMINI_MODEL == "gemini-3.8-flash"
-    else _RAW_GEMINI_MODEL
+    os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    or "gemini-3.5-flash-lite"
 )
 
 HF_MODEL = os.getenv("HF_MODEL", "Qwen/Qwen2.5-7B-Instruct").strip() or "Qwen/Qwen2.5-7B-Instruct"

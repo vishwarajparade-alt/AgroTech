@@ -22,6 +22,7 @@ from services.ai_provider_service import (
     AIProviderError,
     generate_ai_completion,
     generate_vision_json,
+    is_vision_provider_configured,
     resolve_disease_text_model,
 )
 
@@ -482,6 +483,20 @@ async def analyze_leaf(
                         return result
         except Exception as error:
             print("External image classifier error:", type(error).__name__)
+
+    if is_vision_provider_configured():
+        return {
+            "found": False,
+            "status": "vision_provider_unavailable",
+            "message": "Crop image analysis is temporarily unavailable right now. Please try again shortly.",
+            "explanation": "The configured image-analysis service could not complete a diagnosis due to a temporary outage, timeout, or free-tier quota limit.",
+            "guidance": [
+                "Wait a moment and retry uploading the leaf photo.",
+                "Or use the 'Describe Symptoms' or 'Search Disease Directly' tabs below.",
+                "Do not use a color-only guess to decide what to spray.",
+            ],
+            "detectedVia": "Image analysis temporarily unavailable",
+        }
 
     return {
         "found": False, "status": "vision_model_unavailable",
