@@ -83,6 +83,7 @@ def load_auth_secret() -> bytes:
 
 AUTH_SECRET = load_auth_secret()
 AUTH_TOKEN_LIFETIME_SECONDS = 30 * 24 * 60 * 60
+REFRESH_TOKEN_LIFETIME_SECONDS = 30 * 24 * 60 * 60
 
 # Default demo profile for initial startup
 DEFAULT_DEMO_FARMER = {
@@ -239,6 +240,36 @@ def resolve_auth_token(token: str) -> Optional[str]:
     except (ValueError, UnicodeDecodeError):
         return None
 
+
+def issue_refresh_token(email: str) -> str:
+    encoded_email = _encode_token_part(email.lower().encode("utf-8"))
+    expires_at = str(int(time.time()) + REFRESH_TOKEN_LIFETIME_SECONDS)
+    payload = f"rf1.{encoded_email}.{expires_at}"
+    signature = _encode_token_part(hmac.new(AUTH_SECRET, payload.encode("ascii"), hashlib.sha256).digest())
+    return f"{payload}.{signature}"
+
+
+def resolve_refresh_token(refresh_token: str) -> Optional[str]:
+    if not refresh_token or len(refresh_token) > 1024:
+        return None
+    try:
+        version, encoded_email, expires_at, supplied_signature = refresh_token.split(".", 3)
+        if version != "rf1" or int(expires_at) <= int(time.time()):
+            return None
+        payload = f"{version}.{encoded_email}.{expires_at}"
+        expected_signature = _encode_token_part(
+            hmac.new(AUTH_SECRET, payload.encode("ascii"), hashlib.sha256).digest()
+        )
+        if not hmac.compare_digest(supplied_signature, expected_signature):
+            return None
+        padded_email = encoded_email + "=" * (-len(encoded_email) % 4)
+        email = base64.urlsafe_b64decode(padded_email.encode("ascii")).decode("utf-8").lower()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
+            return None
+        return email
+    except (ValueError, UnicodeDecodeError):
+        return None
+
 class FarmerRegisterRequest(BaseModel):
     name: str
     mobile: str
@@ -284,6 +315,10 @@ class ChangePasswordRequest(BaseModel):
 class FarmerLoginRequest(BaseModel):
     email: str
     password: str
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(min_length=10, max_length=1024)
 
 class FarmerProfileUpdateRequest(BaseModel):
     name: Optional[str] = None
@@ -652,12 +687,14 @@ def verify_registration_otp(req: RegisterVerifyOtpRequest):
     save_farmers(farmers)
 
     token = issue_auth_token(pending["email"])
+    refresh_tok = issue_refresh_token(pending["email"])
     TOKEN_STORE[token] = pending["email"]
     safe_profile = {k: v for k, v in farmer_data.items() if k != "password"}
     return {
         "status": "success",
         "message": "Email/Mobile verified and farmer account created successfully.",
         "token": token,
+        "refresh_token": refresh_tok,
         "farmer": safe_profile,
     }
 
@@ -810,14 +847,47 @@ def login_farmer(req: FarmerLoginRequest):
         save_farmers(farmers)
 
     token = issue_auth_token(login_id)
+    refresh_tok = issue_refresh_token(login_id)
     TOKEN_STORE[token] = login_id
 
     safe_profile = {k: v for k, v in farmer_data.items() if k != "password"}
     return {
         "status": "success",
         "token": token,
+        "refresh_token": refresh_tok,
         "farmer": safe_profile
     }
+
+
+@router.post("/auth/refresh")
+def refresh_farmer_session(req: RefreshTokenRequest):
+    """Issue a rotated access + refresh token pair when a valid refresh token belongs to an active farmer."""
+    email = resolve_refresh_token(req.refresh_token.strip())
+    if not email:
+        raise HTTPException(status_code=401, detail="Session expired. Please log in again.")
+    farmers = load_farmers()
+    farmer_data = farmers.get(email)
+    if not farmer_data:
+        raise HTTPException(status_code=401, detail="Your farmer profile could not be found. Please log in again.")
+
+    new_token = issue_auth_token(email)
+    new_refresh = issue_refresh_token(email)
+    TOKEN_STORE[new_token] = email
+    safe_profile = {k: v for k, v in farmer_data.items() if k != "password"}
+    return {
+        "status": "success",
+        "token": new_token,
+        "refresh_token": new_refresh,
+        "farmer": safe_profile,
+    }
+
+
+@router.get("/auth/session")
+def check_farmer_session(authorization: Optional[str] = Header(None)):
+    """Verify current bearer token strictly without falling back to any demo user."""
+    _, _, farmer = get_authenticated_farmer(authorization)
+    safe_profile = {k: v for k, v in farmer.items() if k != "password"}
+    return {"authenticated": True, "farmer": safe_profile}
 
 @router.get("/farmer/profile")
 def get_farmer_profile(authorization: Optional[str] = Header(None)):

@@ -18,6 +18,57 @@ export const apiClient = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
+let refreshInFlight = null
+
+export function clearAuthSession(notify = true) {
+  try {
+    localStorage.removeItem('agrotech_token')
+    localStorage.removeItem('agrotech_refresh_token')
+    localStorage.removeItem('agrotech_user')
+  } catch { /* ignore */ }
+  if (notify && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('agrotech:session-expired'))
+  }
+}
+
+export async function refreshAccessToken() {
+  if (refreshInFlight) return refreshInFlight
+  let refreshToken = ''
+  try {
+    refreshToken = localStorage.getItem('agrotech_refresh_token') || ''
+  } catch {
+    refreshToken = ''
+  }
+  if (!refreshToken) return null
+
+  refreshInFlight = (async () => {
+    try {
+      const res = await axios.post(
+        `${API_BASE_URL}/api/auth/refresh`,
+        { refresh_token: refreshToken },
+        { timeout: 15000, headers: { 'Content-Type': 'application/json' } }
+      )
+      if (!res.data?.token) return null
+      try {
+        localStorage.setItem('agrotech_token', res.data.token)
+        if (res.data.refresh_token) {
+          localStorage.setItem('agrotech_refresh_token', res.data.refresh_token)
+        }
+        if (res.data.farmer) {
+          localStorage.setItem('agrotech_user', JSON.stringify(res.data.farmer))
+        }
+      } catch { /* ignore */ }
+      return res.data.token
+    } catch {
+      return null
+    } finally {
+      refreshInFlight = null
+    }
+  })()
+
+  return refreshInFlight
+}
+
 apiClient.interceptors.request.use((config) => {
   const token = localStorage.getItem('agrotech_token')
   if (token) config.headers.Authorization = `Bearer ${token}`
@@ -30,7 +81,26 @@ apiClient.interceptors.request.use((config) => {
 
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const originalConfig = error?.config
+    const status = error?.response?.status
+    const requestUrl = String(originalConfig?.url || '')
+    const isAuthMutation = /\/api\/auth\/(login|refresh|register|forgot-password)/.test(requestUrl)
+    const sentAuthHeader = Boolean(originalConfig?.headers?.Authorization)
+
+    if (status === 401 && sentAuthHeader && !isAuthMutation && !originalConfig?._retriedSession) {
+      originalConfig._retriedSession = true
+      const nextToken = await refreshAccessToken()
+      if (nextToken) {
+        originalConfig.headers = {
+          ...originalConfig.headers,
+          Authorization: `Bearer ${nextToken}`,
+        }
+        return apiClient(originalConfig)
+      }
+      clearAuthSession(true)
+    }
+
     // Turn raw Axios "Network Error" / timeout failures into clear, actionable messages
     if (!error?.response) {
       if (isProductionMissingBackendUrl()) {

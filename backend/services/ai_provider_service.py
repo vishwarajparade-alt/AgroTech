@@ -118,15 +118,22 @@ MODEL_CATALOG: List[Dict[str, Any]] = [
 ]
 
 
+def _clean_env(name: str, default: str = "") -> str:
+    val = os.getenv(name, default).strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1].strip()
+    return val
+
+
 def _get_runtime_keys() -> Dict[str, str]:
     sync_backend_env()
-    gemini_key = os.getenv("GEMINI_API_KEY", GEMINI_API_KEY).strip()
-    openai_key = os.getenv("OPENAI_API_KEY", OPENAI_API_KEY).strip()
-    hf_token = os.getenv("HF_TOKEN", HF_TOKEN).strip()
-    raw_gemini_model = os.getenv("GEMINI_MODEL", GEMINI_MODEL).strip()
+    gemini_key = _clean_env("GEMINI_API_KEY", GEMINI_API_KEY)
+    openai_key = _clean_env("OPENAI_API_KEY", OPENAI_API_KEY)
+    hf_token = _clean_env("HF_TOKEN", HF_TOKEN)
+    raw_gemini_model = _clean_env("GEMINI_MODEL", GEMINI_MODEL)
     gemini_model = "gemini-2.5-flash" if not raw_gemini_model or raw_gemini_model == "gemini-3.8-flash" else raw_gemini_model
-    openai_model = os.getenv("OPENAI_MODEL", OPENAI_MODEL).strip() or "gpt-4o-mini"
-    hf_model = os.getenv("HF_MODEL", HF_MODEL).strip() or "Qwen/Qwen2.5-7B-Instruct"
+    openai_model = _clean_env("OPENAI_MODEL", OPENAI_MODEL) or "gpt-4o-mini"
+    hf_model = _clean_env("HF_MODEL", HF_MODEL) or "Qwen/Qwen2.5-7B-Instruct"
     return {
         "gemini_key": gemini_key,
         "openai_key": openai_key,
@@ -227,7 +234,9 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
     keys = _get_runtime_keys()
     configured_defaults: List[Tuple[str, str]] = []
     if keys["gemini_key"]:
-        configured_defaults.append(("gemini", keys["gemini_model"]))
+        for g_mod in (keys["gemini_model"], "gemini-2.5-flash", "gemini-2.0-flash"):
+            if ("gemini", g_mod) not in configured_defaults:
+                configured_defaults.append(("gemini", g_mod))
     if keys["openai_key"]:
         configured_defaults.append(("openai", keys["openai_model"]))
     if keys["hf_token"] and not needs_vision:
@@ -301,9 +310,13 @@ def _classify_http_status(provider: str, status_code: int, body_text: str) -> AI
     safe_msg = " ".join(safe_msg.split())[:200]
 
     label = provider.title()
-    if status_code in (401, 403):
+    if status_code in (401, 403) or (
+        provider == "gemini"
+        and status_code == 400
+        and any(tok in safe_msg.lower() for tok in ("api key", "api_key_invalid", "invalid argument"))
+    ):
         return AIProviderError(
-            f"{label} API authentication failed. Please check the server's {provider.upper()} credentials.",
+            f"{label} API key is invalid or unauthorized. Please check the server's {provider.upper()} API key configuration.",
             code="AUTH_ERROR",
             status_code=502,
             provider=provider,
@@ -512,7 +525,10 @@ async def stream_ai_completion(
     chain = _resolve_provider_chain(requested_model, needs_vision=needs_vision)
 
     last_error: Optional[AIProviderError] = None
+    failed_auth_providers = set()
     for idx, (provider, model_name) in enumerate(chain):
+        if provider in failed_auth_providers:
+            continue
         logger.info("AI completion attempt %d/%d | provider=%s model=%s", idx + 1, len(chain), provider, model_name)
         emitted_any = False
         try:
@@ -575,6 +591,8 @@ async def stream_ai_completion(
             if emitted_any:
                 # Stream already started to client; do not splice two different providers mid-answer
                 raise exc
+            if exc.code == "AUTH_ERROR":
+                failed_auth_providers.add(provider)
             continue
 
     if last_error:

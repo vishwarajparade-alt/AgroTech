@@ -67,6 +67,9 @@ export async function verifyRegistrationOtp({ email, mobile, channel, otp }) {
     throw new Error('The server did not confirm your OTP verification.')
   }
   localStorage.setItem('agrotech_token', res.data.token)
+  if (res.data.refresh_token) {
+    localStorage.setItem('agrotech_refresh_token', res.data.refresh_token)
+  }
   localStorage.setItem('agrotech_user', JSON.stringify(res.data.farmer))
   localStorage.setItem('agrotech_registered_email', res.data.farmer.email)
   return res.data.farmer
@@ -118,6 +121,9 @@ export async function loginFarmer(credentials) {
     throw new Error('The server could not sign you in. Please try again.')
   }
   localStorage.setItem('agrotech_token', res.data.token)
+  if (res.data.refresh_token) {
+    localStorage.setItem('agrotech_refresh_token', res.data.refresh_token)
+  }
   localStorage.setItem('agrotech_user', JSON.stringify(res.data.farmer))
   localStorage.setItem('agrotech_registered_email', res.data.farmer.email)
   return res.data.farmer

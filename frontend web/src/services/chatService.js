@@ -1,4 +1,4 @@
-import apiClient, { API_BASE_URL } from './api.js'
+import apiClient, { API_BASE_URL, clearAuthSession, refreshAccessToken } from './api.js'
 import { getCurrentWeather, getForecast } from './weatherService.js'
 
 const CLIENT_ID_STORAGE_KEY = 'agrotech_chat_client_id'
@@ -234,17 +234,35 @@ export async function sendMessageStream(
   const timer = setTimeout(() => controller.abort(), 55000)
 
   try {
-    const token = localStorage.getItem('agrotech_token')
-    const headers = getChatHeaders({ 'Content-Type': 'application/json' })
-    if (token) headers.Authorization = `Bearer ${token}`
-
+    let token = localStorage.getItem('agrotech_token')
     const base = API_BASE_URL ? API_BASE_URL.replace(/\/$/, '') : ''
-    const res = await fetch(`${base}/api/chat/stream`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(bodyPayload),
-      signal: controller.signal,
-    })
+
+    const doFetch = (bearerToken) => {
+      const headers = getChatHeaders({ 'Content-Type': 'application/json' })
+      if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`
+      return fetch(`${base}/api/chat/stream`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(bodyPayload),
+        signal: controller.signal,
+      })
+    }
+
+    let res = await doFetch(token)
+    if (res.status === 401 && token) {
+      const refreshedToken = await refreshAccessToken()
+      if (refreshedToken) {
+        token = refreshedToken
+        res = await doFetch(token)
+      }
+      if (res.status === 401) {
+        clearAuthSession(true)
+        const authErr = new Error('Your session expired. Please log in again.')
+        authErr.code = 'SESSION_EXPIRED'
+        authErr.status = 401
+        throw authErr
+      }
+    }
 
     if (!res.ok || !res.body) {
       let detail = null

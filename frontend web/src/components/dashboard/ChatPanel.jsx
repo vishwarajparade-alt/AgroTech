@@ -235,7 +235,7 @@ function MessageRow({
         <div
           className={`w-full rounded-2xl px-4 py-3 text-sm leading-relaxed ${
             isUser
-              ? 'bg-ink text-white shadow-sm'
+              ? 'bg-[#1B1840] text-white shadow-sm dark:bg-[#2E2A6B]'
               : msg.isError
               ? 'border border-danger/35 bg-danger/10 text-ink'
               : 'border border-[var(--app-border)] bg-[var(--app-surface)] text-ink shadow-xs'
@@ -412,7 +412,7 @@ function MessageRow({
       </div>
 
       {isUser && (
-        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-ink text-white shadow-xs">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#1B1840] text-white shadow-xs dark:bg-[#2E2A6B]">
           <User className="h-4 w-4" />
         </span>
       )}
