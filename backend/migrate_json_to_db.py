@@ -14,6 +14,7 @@ or secret tokens in logs or migration reports.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import json
@@ -24,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect as sa_inspect, select
 
 BACKEND_DIR = Path(__file__).resolve().parent
 if str(BACKEND_DIR) not in sys.path:
@@ -50,13 +51,17 @@ from services.farmer_db import (  # noqa: E402
     upsert_farmer_in_session,
 )
 
-PBKDF2_ITERATIONS = 180_000
+PBKDF2_ITERATIONS = 310_000
 
 
 def hash_password_compat(password: str) -> str:
-    salt = secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), PBKDF2_ITERATIONS)
-    return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt}${dk.hex()}"
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+    return "pbkdf2_sha256${}${}${}".format(
+        PBKDF2_ITERATIONS,
+        base64.urlsafe_b64encode(salt).decode("ascii"),
+        base64.urlsafe_b64encode(dk).decode("ascii"),
+    )
 
 
 def _read_json_dict(path: Path) -> Dict[str, Any]:
@@ -193,11 +198,17 @@ def run_migration(
 
     if dry_run:
         engine = get_engine()
-        if engine is not None:
-            init_db_schema()
+        if engine is not None and sa_inspect(engine).has_table("users"):
             with session_scope() as session:
                 report["database_counts_before"] = _count_db_rows(session)
                 report["database_counts_after"] = dict(report["database_counts_before"])
+                existing_emails = {
+                    row[0] for row in session.execute(select(UserModel.email)).all()
+                }
+                to_create = sum(1 for em in unique_farmers if em not in existing_emails)
+                to_update = len(unique_farmers) - to_create
+                report["migrated_actions"]["users_created"] = to_create
+                report["migrated_actions"]["users_updated"] = to_update
         report["verification_passed"] = True
         return report
 
