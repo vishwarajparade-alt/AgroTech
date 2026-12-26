@@ -90,7 +90,7 @@ const UI_COPY = {
     stop: 'Stop generating',
     noProviderTitle: 'AI Provider Not Configured',
     noProviderHint:
-      'Add a valid GEMINI_API_KEY, OPENAI_API_KEY, or HF_TOKEN in the backend environment variables to activate live AI answers.',
+      'Start local Ollama (OLLAMA_ENABLED=true) or set GEMINI_API_KEY, OPENAI_API_KEY, or HF_TOKEN in the backend environment.',
     prompts: [
       { title: 'Compare Fertilizers', text: 'Compare Urea vs DAP vs NPK 19:19:19 for wheat with soil tips', icon: Scale },
       { title: 'Onion Market Price', text: 'What is the current onion market price and selling strategy?', icon: MapPin },
@@ -117,7 +117,7 @@ const UI_COPY = {
     unhelpful: 'अनुपयोगी',
     stop: 'रोकें',
     noProviderTitle: 'AI प्रोवाइडर कॉन्फ़िगर नहीं है',
-    noProviderHint: 'लाइव AI उत्तरों के लिए बैकएंड में GEMINI_API_KEY, OPENAI_API_KEY या HF_TOKEN सेट करें।',
+    noProviderHint: 'लोकल Ollama (OLLAMA_ENABLED=true) चलाएं या बैकएंड में GEMINI_API_KEY, OPENAI_API_KEY या HF_TOKEN सेट करें।',
     prompts: [
       { title: 'खाद की तुलना', text: 'गेहूं के लिए यूरिया बनाम डीएपी बनाम एनपीके की तुलना करें', icon: Scale },
       { title: 'प्याज मंडी भाव', text: 'प्याज का वर्तमान बाजार भाव और बिक्री रणनीति क्या है?', icon: MapPin },
@@ -144,7 +144,7 @@ const UI_COPY = {
     unhelpful: 'असंबद्ध',
     stop: 'थांबवा',
     noProviderTitle: 'AI प्रोव्हायडर सेट केलेला नाही',
-    noProviderHint: 'थेट AI उत्तरांसाठी बॅकएंडमध्ये GEMINI_API_KEY, OPENAI_API_KEY किंवा HF_TOKEN सेट करा.',
+    noProviderHint: 'स्थानिक Ollama (OLLAMA_ENABLED=true) सुरू करा किंवा बॅकएंडमध्ये GEMINI_API_KEY, OPENAI_API_KEY किंवा HF_TOKEN सेट करा.',
     prompts: [
       { title: 'खत तुलना', text: 'गहू पिकासाठी युरिया विरुद्ध डीएपी विरुद्ध एनपीके तुलना करा', icon: Scale },
       { title: 'कांदा बाजारभाव', text: 'कांद्याचा आजचा बाजारभाव आणि विक्री सल्ला काय आहे?', icon: MapPin },
@@ -598,8 +598,12 @@ export default function ChatPanel() {
       const status = await getChatEngineStatus()
       setEngineStatus(status)
       setSelectedModel((prev) => {
-        if (prev && status?.models?.some((m) => m.id === prev && m.available)) return prev
-        return status?.active_default_model || status?.models?.[0]?.id || ''
+        const available = status?.available_models || (status?.models || []).filter((m) => m.available)
+        if (prev && available.some((m) => m.id === prev)) return prev
+        if (status?.active_default_model && available.some((m) => m.id === status.active_default_model)) {
+          return status.active_default_model
+        }
+        return available[0]?.id || ''
       })
     } finally {
       setCheckingEngine(false)
@@ -729,6 +733,13 @@ export default function ChatPanel() {
         const uploaded = await uploadChatAttachment(file)
         const previewUrl = isImage ? URL.createObjectURL(file) : null
         setPendingAttachments((prev) => [...prev.slice(-3), { ...uploaded, previewUrl }])
+        if (uploaded.kind === 'image') {
+          const availableVision = (engineStatus?.models || []).find((m) => m.available && m.supports_vision)
+          const currentMeta = (engineStatus?.models || []).find((m) => m.id === selectedModel)
+          if (availableVision && (!currentMeta || !currentMeta.available || !currentMeta.supports_vision)) {
+            setSelectedModel(availableVision.id)
+          }
+        }
       } catch (err) {
         setAttachmentError(extractChatErrorMessage(err, `Failed to process "${file.name}".`))
       } finally {
@@ -763,6 +774,10 @@ export default function ChatPanel() {
     const cleanedText = String(promptText || '').trim()
     const usedAttachments = attachmentsOverride ?? pendingAttachments
     if ((!cleanedText && usedAttachments.length === 0) || thinking || streaming) return
+    if (!selectedModel && !isAiConfigured) {
+      setAttachmentError(`${copy.noProviderTitle}: ${copy.noProviderHint}`)
+      return
+    }
 
     const effectivePrompt = cleanedText || (usedAttachments[0]?.kind === 'image' ? 'Please examine this uploaded image and explain what you observe.' : `Please summarize and analyze the attached document (${usedAttachments[0]?.filename || 'file'}).`)
 
@@ -1257,12 +1272,12 @@ export default function ChatPanel() {
               displayText={activeModelMeta?.label || 'No Model Ready'}
               options={
                 models.length === 0
-                  ? [{ value: '', label: 'No AI models configured', sub: 'Set GEMINI_API_KEY, OPENAI_API_KEY, or HF_TOKEN', disabled: true }]
+                  ? [{ value: '', label: 'No AI models configured', sub: 'Start local Ollama or set GEMINI_API_KEY / OPENAI_API_KEY / HF_TOKEN', disabled: true }]
                   : models.map((m) => ({
                       value: m.id,
                       label: m.label,
                       sub: m.description,
-                      badge: m.available ? 'Ready' : 'Key missing',
+                      badge: m.status_label || (m.available ? 'Ready' : 'Key missing'),
                       disabled: !m.available,
                     }))
               }

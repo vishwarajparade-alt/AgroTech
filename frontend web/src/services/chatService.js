@@ -69,6 +69,7 @@ export async function getChatEngineStatus() {
       active_primary_provider: null,
       active_default_model: null,
       providers: {
+        ollama: { enabled: false, configured: false, reachable: false, default_model: 'llama3.2:3b' },
         gemini: { configured: false, default_model: 'gemini-2.5-flash' },
         openai: { configured: false, default_model: 'gpt-4o-mini' },
         huggingface: { configured: false, default_model: 'Qwen/Qwen2.5-7B-Instruct' },

@@ -53,6 +53,16 @@ services:
         sync: false
       - key: OPENAI_MODEL
         value: gpt-4o-mini
+      - key: OLLAMA_ENABLED
+        value: "false"
+      - key: OLLAMA_MODEL
+        value: llama3.2:3b
+      - key: OLLAMA_REASONING_MODEL
+        value: llama3.1:8b
+      - key: OLLAMA_VISION_MODEL
+        value: llava:7b
+      - key: OLLAMA_CUSTOM_MODEL
+        value: agrotech-farmer
       - key: PEXELS_API_KEY
         sync: false
       - key: UNSPLASH_ACCESS_KEY

@@ -58,7 +58,9 @@ from services.image_search_service import get_image_provider_status, search_rele
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_ATTACHMENT_BASE64_LEN = 14_000_000  # ~10 MB raw binary in base64
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"}
+ALLOWED_PIL_FORMATS = {"JPEG", "PNG", "WEBP", "GIF"}
 ALLOWED_DOC_EXTENSIONS = {".txt", ".csv", ".md", ".markdown", ".json", ".log", ".pdf"}
 
 # APMC Mandi / MSP Benchmark Prices (₹/quintal) across 55 Indian crops
@@ -141,7 +143,7 @@ class ChatAttachmentInput(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     mime_type: str = Field(min_length=1, max_length=120)
     size_bytes: int = Field(ge=0, le=MAX_ATTACHMENT_BYTES)
-    base64: Optional[str] = None
+    base64: Optional[str] = Field(default=None, max_length=MAX_ATTACHMENT_BASE64_LEN)
     extracted_text: Optional[str] = Field(default=None, max_length=16000)
 
 
@@ -297,6 +299,33 @@ def _resolve_requested_language(query: str, requested_language: str) -> str:
     return detect_language(query, "auto")
 
 
+def _validate_and_normalize_image_bytes(raw: bytes, declared_mime: str = "") -> str:
+    """Validate uploaded/direct image bytes with Pillow and normalize to safe RGB JPEG base64."""
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+    if len(raw) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(status_code=413, detail="Image attachment must be 10 MB or smaller.")
+    ctype = (declared_mime or "").lower().split(";")[0].strip()
+    if ctype and ctype != "application/octet-stream" and ctype not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported image format. Use JPEG, PNG, WebP, or GIF.")
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            img_format = (img.format or "").upper()
+            if img_format not in ALLOWED_PIL_FORMATS:
+                raise HTTPException(status_code=400, detail="Unsupported image format. Use JPEG, PNG, WebP, or GIF.")
+            img.verify()
+        with Image.open(io.BytesIO(raw)) as img:
+            rgb = img.convert("RGB")
+            rgb.thumbnail((1280, 1280))
+            out = io.BytesIO()
+            rgb.save(out, format="JPEG", quality=86, optimize=True)
+            return base64.b64encode(out.getvalue()).decode("ascii")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid or corrupted image file. Use JPEG, PNG, or WebP.") from exc
+
+
 async def _prepare_chat_context(payload: ChatMessage) -> Dict[str, Any]:
     """Build verified RAG/market/crop/attachment context cleanly before calling AI providers."""
     query = payload.message.strip()
@@ -343,17 +372,37 @@ async def _prepare_chat_context(payload: ChatMessage) -> Dict[str, Any]:
     image_attachments: List[Dict[str, Any]] = []
     attachment_summaries: List[Dict[str, Any]] = []
     for att in payload.attachments:
-        attachment_summaries.append(
-            {
-                "kind": att.kind,
-                "filename": att.filename,
-                "mime_type": att.mime_type,
-                "size_bytes": att.size_bytes,
-            }
-        )
-        if att.kind == "image" and att.base64:
-            image_attachments.append({"mime_type": att.mime_type, "base64": att.base64, "filename": att.filename})
+        if att.kind == "image":
+            if not att.base64:
+                raise HTTPException(status_code=400, detail="Image attachment is missing image data.")
+            b64_payload = att.base64.strip()
+            if b64_payload.startswith("data:") and "," in b64_payload:
+                b64_payload = b64_payload.split(",", 1)[1].strip()
+            if len(b64_payload) > MAX_ATTACHMENT_BASE64_LEN:
+                raise HTTPException(status_code=413, detail="Image attachment must be 10 MB or smaller.")
+            try:
+                decoded_bytes = base64.b64decode(b64_payload, validate=True)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="Malformed base64 image payload.") from exc
+            normalized_b64 = _validate_and_normalize_image_bytes(decoded_bytes, att.mime_type)
+            image_attachments.append({"mime_type": "image/jpeg", "base64": normalized_b64, "filename": att.filename})
+            attachment_summaries.append(
+                {
+                    "kind": att.kind,
+                    "filename": att.filename,
+                    "mime_type": "image/jpeg",
+                    "size_bytes": len(decoded_bytes),
+                }
+            )
         elif att.kind == "document" and att.extracted_text:
+            attachment_summaries.append(
+                {
+                    "kind": att.kind,
+                    "filename": att.filename,
+                    "mime_type": att.mime_type,
+                    "size_bytes": att.size_bytes,
+                }
+            )
             doc_blocks.append(f"[Attached Document: {att.filename}]\n{att.extracted_text[:8000]}")
 
     context_parts = [rag["context_text"], rec_context, weather_txt, farmer_txt, *doc_blocks]
@@ -445,17 +494,7 @@ async def upload_chat_attachment(file: UploadFile = File(...)):
     ctype = (file.content_type or "").lower().split(";")[0].strip()
 
     if ctype in ALLOWED_IMAGE_TYPES or ext in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
-        try:
-            with Image.open(io.BytesIO(raw)) as img:
-                img.verify()
-            with Image.open(io.BytesIO(raw)) as img:
-                rgb = img.convert("RGB")
-                rgb.thumbnail((1280, 1280))
-                out = io.BytesIO()
-                rgb.save(out, format="JPEG", quality=86, optimize=True)
-                encoded = base64.b64encode(out.getvalue()).decode("ascii")
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail="Invalid or corrupted image file. Use JPEG, PNG, or WebP.") from exc
+        encoded = _validate_and_normalize_image_bytes(raw, ctype)
 
         return {
             "id": f"att_{uuid.uuid4().hex[:12]}",

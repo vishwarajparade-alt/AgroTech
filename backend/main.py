@@ -6,6 +6,7 @@ from fastapi.staticfiles import StaticFiles
 
 from config import HOST, PORT, HF_TOKEN, GEMINI_API_KEY, CORS_ORIGINS
 from database import get_database_health, init_db_schema, is_database_configured
+from services.ai_provider_service import get_ollama_health
 from routers.disease import router as disease_router
 from routers.crop import router as crop_router
 from routers.market import router as market_router
@@ -81,6 +82,7 @@ def root():
         "gemini_configured": bool(GEMINI_API_KEY),
         "otp_channels": get_provider_capabilities(),
         "database": get_database_health(),
+        "ollama": get_ollama_health(),
         "endpoints": [
             "/api/disease/analyze",
             "/api/crop/recommend",
