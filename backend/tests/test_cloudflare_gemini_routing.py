@@ -750,6 +750,385 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[0]["provider"], "gemini")
         self.assertEqual(events[0]["delta"], "Gemini fallback after 410")
 
+    async def test_gemini_vision_valid_thinking_fenced_malformed_and_empty_responses(self):
+        img_buf = io.BytesIO()
+        Image.new("RGB", (24, 24), color=(34, 139, 34)).save(img_buf, format="JPEG")
+        img_bytes = img_buf.getvalue()
+        valid_payload = {
+            "is_plant": True,
+            "crop": "Tomato",
+            "plant_part": "leaf",
+            "image_quality_status": "good",
+            "disease": "Tomato — Early Blight",
+            "confidence": 0.91,
+            "visual_signs": ["Dark concentric spots with yellow halo"],
+            "alternative_diseases": ["Tomato — Septoria Leaf Spot"],
+            "explanation": "Concentric rings match Early Blight.",
+        }
+
+        # 1. Valid JSON directly on gemini-3.5-flash-lite + full /api/disease/analyze check
+        class _ValidClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            async def post(self, url, **kwargs):
+                self.url = url
+                if "gemini-3.5-flash-lite:generateContent" in url:
+                    return _FakeSyncJsonResponse(
+                        200,
+                        {"candidates": [{"content": {"parts": [{"text": json.dumps(valid_payload)}]}}]},
+                    )
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        with _cloud_env({"CLOUDFLARE_API_TOKEN": ""}), mock.patch("httpx.AsyncClient", _ValidClient):
+            res = await aps.generate_vision_json("Analyze leaf", img_bytes)
+            client = TestClient(app_main.app)
+            api_res = client.post(
+                "/api/disease/analyze",
+                files={"file": ("leaf.jpg", img_bytes, "image/jpeg")},
+                data={"crop": "Tomato", "language": "English"},
+            )
+        self.assertIsNotNone(res)
+        self.assertEqual(res["model"], "Gemini Vision · gemini-3.5-flash-lite")
+        self.assertEqual(api_res.status_code, 200)
+        api_json = api_res.json()
+        self.assertTrue(api_json["found"])
+        self.assertIn("Early Blight", api_json["disease"])
+        self.assertEqual(api_json["explanation"], "Concentric rings match Early Blight.")
+        self.assertTrue(api_json["observations"])
+        self.assertTrue(api_json["treatment"])
+        self.assertTrue(api_json["videos"])
+
+        # 2. Thinking parts (thought=True) ignored + Markdown ```json ... ``` fence extracted cleanly
+        class _ThoughtAndFencedClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            async def post(self, url, **kwargs):
+                return _FakeSyncJsonResponse(
+                    200,
+                    {
+                        "candidates": [
+                            {
+                                "finishReason": "STOP",
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "thought": True,
+                                            "text": '{"not_real_output": true, broken thinking braces {{{',
+                                        },
+                                        {
+                                            "text": "Here is the analysis:\n```json\n"
+                                            + json.dumps(valid_payload)
+                                            + "\n```\nConfirm in daylight.",
+                                        },
+                                    ]
+                                },
+                            }
+                        ]
+                    },
+                )
+
+        with _cloud_env({"GEMINI_MODEL": "gemini-3.8-flash"}), mock.patch("httpx.AsyncClient", _ThoughtAndFencedClient):
+            thought_res = await aps.generate_vision_json("Analyze leaf", img_bytes)
+        self.assertIsNotNone(thought_res)
+        self.assertEqual(thought_res["model"], "Gemini Vision · gemini-3.8-flash")
+        self.assertEqual(thought_res["disease"], "Tomato — Early Blight")
+
+        # 3. Malformed JSON / missing required fields on first model falls back cleanly; all invalid returns None
+        class _MalformedFallbackClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            async def post(self, url, **kwargs):
+                if "gemini-3.5-flash-lite:generateContent" in url:
+                    # Missing required `is_plant` and malformed JSON should not return not_plant false positive
+                    return _FakeSyncJsonResponse(
+                        200,
+                        {"candidates": [{"content": {"parts": [{"text": '{"wrong_schema": true}'}]}}]},
+                    )
+                if "gemini-3.8-flash:generateContent" in url:
+                    return _FakeSyncJsonResponse(
+                        200,
+                        {"candidates": [{"content": {"parts": [{"text": "{broken_json"}]}}]},
+                    )
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        # Case 3a: first model invalid schema -> second model also malformed -> returns None safely
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _MalformedFallbackClient):
+            bad_res = await aps.generate_vision_json("Analyze leaf", img_bytes)
+        self.assertIsNone(bad_res)
+
+        # Case 3b: empty / thinking-only / blocked response on first model -> valid fallback on second model
+        class _EmptyThenValidClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            async def post(self, url, **kwargs):
+                if "gemini-3.5-flash-lite:generateContent" in url:
+                    return _FakeSyncJsonResponse(
+                        200,
+                        {
+                            "promptFeedback": {"blockReason": "SAFETY"},
+                            "candidates": [{"content": {"parts": [{"thought": True, "text": "Only internal thought"}]}}],
+                        },
+                    )
+                return _FakeSyncJsonResponse(
+                    200,
+                    {"candidates": [{"content": {"parts": [{"text": json.dumps(valid_payload)}]}}]},
+                )
+
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _EmptyThenValidClient):
+            empty_fallback_res = await aps.generate_vision_json("Analyze leaf", img_bytes)
+        self.assertIsNotNone(empty_fallback_res)
+        self.assertEqual(empty_fallback_res["model"], "Gemini Vision · gemini-3.8-flash")
+
+        # Case 3c: completely empty candidates list -> returns None safely without crashing
+        class _TotallyEmptyClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            async def post(self, url, **kwargs):
+                return _FakeSyncJsonResponse(200, {"candidates": []})
+
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _TotallyEmptyClient):
+            self.assertIsNone(await aps.generate_vision_json("Analyze leaf", img_bytes))
+
+    async def test_gemini_vision_http_errors_and_non_secret_logging(self):
+        img_bytes = b"fakejpg"
+        called_models: List[str] = []
+
+        class _HttpErrorClient:
+            def __init__(self, scenario: str):
+                self.scenario = scenario
+            def __call__(self, *args, **kwargs):
+                return self
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            async def post(self, url, **kwargs):
+                called_models.append(url)
+                if self.scenario == "auth_401":
+                    return _FakeSyncJsonResponse(
+                        401,
+                        {"error": {"message": "API key invalid: gemini_secret_key_do_not_leak", "status": "UNAUTHENTICATED"}},
+                    )
+                if "gemini-3.5-flash-lite" in url:
+                    return _FakeSyncJsonResponse(404, {"error": {"message": "Model not found"}})
+                if self.scenario == "404_then_500":
+                    return _FakeSyncJsonResponse(500, {"error": {"message": "Internal error gemini_secret_key_do_not_leak"}})
+                return _FakeSyncJsonResponse(429, {"error": {"message": "Resource exhausted"}})
+
+        log_records: List[str] = []
+
+        class _LogHandler(logging.Handler):
+            def emit(self, record):
+                log_records.append(self.format(record))
+
+        handler = _LogHandler()
+        aps.logger.addHandler(handler)
+        try:
+            # 1. 404 on flash-lite -> falls back to 3.8-flash -> 500 -> returns None, logs status & model cleanly
+            called_models.clear()
+            with _cloud_env(), mock.patch("httpx.AsyncClient", _HttpErrorClient("404_then_500")):
+                res_500 = await aps.generate_vision_json("Analyze leaf", img_bytes)
+            self.assertIsNone(res_500)
+            self.assertEqual(len(called_models), 2)
+
+            # 2. 429 on flash-lite & 3.8-flash -> returns None safely
+            called_models.clear()
+            with _cloud_env(), mock.patch("httpx.AsyncClient", _HttpErrorClient("429")):
+                self.assertIsNone(await aps.generate_vision_json("Analyze leaf", img_bytes))
+
+            # 3. 401 breaks immediately on first candidate without exposing Gemini key in logs
+            called_models.clear()
+            with _cloud_env(), mock.patch("httpx.AsyncClient", _HttpErrorClient("auth_401")):
+                self.assertIsNone(await aps.generate_vision_json("Analyze leaf", img_bytes))
+            self.assertEqual(len(called_models), 1)
+        finally:
+            aps.logger.removeHandler(handler)
+
+        joined_logs = "\n".join(log_records)
+        self.assertIn("status=404", joined_logs)
+        self.assertIn("status=500", joined_logs)
+        self.assertIn("status=401", joined_logs)
+        self.assertNotIn("gemini_secret_key_do_not_leak", joined_logs)
+
+    def test_diagnose_text_cloudflare_failure_falls_back_to_gemini_and_handles_both_failing(self):
+        client = TestClient(app_main.app)
+        symptom_payload = {
+            "crop": "Tomato",
+            "description": "Concentric brown spots with yellow halo on older tomato leaves",
+            "language": "English",
+        }
+        valid_symptom_json = json.dumps(
+            {
+                "crop": "Tomato",
+                "disease": "Tomato — Early Blight",
+                "confidence": 0.86,
+                "matching_signs": ["Concentric brown rings on lower leaves"],
+                "explanation": "Symptoms match Tomato Early Blight.",
+            }
+        )
+
+        # 1. Cloudflare returns invalid/non-JSON text -> automatically retries Gemini -> succeeds
+        class _CfBadJsonGeminiGoodClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            def stream(self, method, url, **kwargs):
+                if "api.cloudflare.com" in url:
+                    return _FakeAsyncStreamResponse(
+                        200,
+                        ['data: {"choices":[{"delta":{"content":"Sorry, I cannot return structured JSON right now."}}]}', "data: [DONE]"],
+                    )
+                if "gemini-3.5-flash-lite:streamGenerateContent" in url:
+                    return _FakeAsyncStreamResponse(
+                        200,
+                        [f'data: {json.dumps({"candidates": [{"content": {"parts": [{"text": valid_symptom_json}]}}]})}', ],
+                    )
+                raise AssertionError(f"Unexpected stream URL: {url}")
+
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _CfBadJsonGeminiGoodClient):
+            res_cf_bad = client.post("/api/disease/diagnose-text", json=symptom_payload)
+        self.assertEqual(res_cf_bad.status_code, 200)
+        body_cf_bad = res_cf_bad.json()
+        self.assertTrue(body_cf_bad["found"])
+        self.assertEqual(body_cf_bad["status"], "identified")
+        self.assertIn("Early Blight", body_cf_bad["disease"])
+        self.assertIn("Gemini", body_cf_bad["detectedVia"])
+
+        # 2. Cloudflare HTTP error -> pre-token fallback to Gemini -> succeeds
+        class _CfHttpErrGeminiGoodClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            def stream(self, method, url, **kwargs):
+                if "api.cloudflare.com" in url:
+                    return _FakeAsyncStreamResponse(503, [], body_text='{"errors":[{"message":"Cloudflare overloaded"}]}')
+                if "gemini-3.5-flash-lite:streamGenerateContent" in url:
+                    return _FakeAsyncStreamResponse(
+                        200,
+                        [f'data: {json.dumps({"candidates": [{"content": {"parts": [{"text": valid_symptom_json}]}}]})}', ],
+                    )
+                raise AssertionError(f"Unexpected stream URL: {url}")
+
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _CfHttpErrGeminiGoodClient):
+            res_cf_err = client.post("/api/disease/diagnose-text", json=symptom_payload)
+        self.assertEqual(res_cf_err.status_code, 200)
+        self.assertTrue(res_cf_err.json()["found"])
+        self.assertIn("Gemini", res_cf_err.json()["detectedVia"])
+
+        # 3. Both Cloudflare and Gemini fail -> returns clear provider_unavailable (not false "not configured")
+        class _BothSymptomFailClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            def stream(self, method, url, **kwargs):
+                if "api.cloudflare.com" in url:
+                    return _FakeAsyncStreamResponse(429, [], body_text='{"errors":[{"code":3036,"message":"Quota exceeded"}]}')
+                return _FakeAsyncStreamResponse(500, [], body_text='{"error":{"message":"Gemini internal failure gemini_secret_key_do_not_leak"}}')
+
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _BothSymptomFailClient):
+            res_both = client.post("/api/disease/diagnose-text", json=symptom_payload)
+        self.assertEqual(res_both.status_code, 200)
+        body_both = res_both.json()
+        self.assertFalse(body_both["found"])
+        self.assertEqual(body_both["status"], "provider_unavailable")
+        self.assertNotIn("not configured", body_both["message"].lower())
+        self.assertNotIn("gemini_secret_key_do_not_leak", res_both.text)
+
+    async def test_hf_fallback_clearly_explained_and_general_chat_stays_cloudflare(self):
+        client = TestClient(app_main.app)
+        img_buf = io.BytesIO()
+        Image.new("RGB", (24, 24), color=(34, 139, 34)).save(img_buf, format="JPEG")
+        img_bytes = img_buf.getvalue()
+
+        # 1. When Gemini returns None and HF_TOKEN is configured, HF fallback still succeeds with clear non-Gemini explanation & videos
+        class _HfClassifierClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            async def post(self, url, **kwargs):
+                if "router.huggingface.co" in url:
+                    return _FakeSyncJsonResponse(200, [{"label": "Tomato___Early_blight", "score": 0.92}])
+                raise AssertionError(f"Unexpected HF fallback URL: {url}")
+
+        with (
+            _cloud_env({"CLOUDFLARE_API_TOKEN": "", "GEMINI_API_KEY": "", "HF_TOKEN": "hf_secret_test"}),
+            mock.patch("routers.disease.HF_TOKEN", "hf_secret_test"),
+            mock.patch("routers.disease.generate_vision_json", return_value=None),
+            mock.patch("httpx.AsyncClient", _HfClassifierClient),
+        ):
+            hf_res = client.post(
+                "/api/disease/analyze",
+                files={"file": ("leaf.jpg", img_bytes, "image/jpeg")},
+                data={"crop": "Tomato", "language": "English"},
+            )
+        self.assertEqual(hf_res.status_code, 200)
+        hf_body = hf_res.json()
+        self.assertTrue(hf_body["found"])
+        self.assertEqual(hf_body["status"], "identified")
+        self.assertIn("hugging face", hf_body["detectedVia"].lower())
+        self.assertIn("backup", hf_body["explanation"].lower())
+        self.assertTrue(hf_body["videos"])
+        self.assertNotIn("hf_secret_test", hf_res.text)
+
+        # 2. General /api/chat still uses Cloudflare Gemma 4 26B as primary provider
+        chat_requests: List[Dict[str, Any]] = []
+
+        class _GeneralChatCloudflareClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return None
+            def stream(self, method, url, json=None, **kwargs):
+                chat_requests.append({"url": url, "json": json})
+                if "api.cloudflare.com" in url:
+                    return _FakeAsyncStreamResponse(
+                        200,
+                        ['data: {"choices":[{"delta":{"content":"Sow Kharif soybean after 75mm monsoon rain."}}]}', "data: [DONE]"],
+                    )
+                raise AssertionError(f"General chat should stay on Cloudflare primary, got {url}")
+
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _GeneralChatCloudflareClient):
+            events = [e async for e in aps.stream_ai_completion("Agri Sys", "Best sowing time for soybean?", [], requested_model=None)]
+        self.assertEqual(events[0]["provider"], "cloudflare")
+        self.assertEqual(events[0]["model"], "@cf/google/gemma-4-26b-a4b-it")
+        self.assertTrue(chat_requests)
+        self.assertIn("api.cloudflare.com", chat_requests[0]["url"])
+        self.assertEqual((chat_requests[0]["json"] or {}).get("model"), "@cf/google/gemma-4-26b-a4b-it")
+
 
 if __name__ == "__main__":
     unittest.main()

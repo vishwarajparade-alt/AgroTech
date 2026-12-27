@@ -466,10 +466,116 @@ def is_cloudflare_configured() -> bool:
     return bool(keys["cloudflare_api_token"] and _validate_cloudflare_account_id(keys["cloudflare_account_id"]))
 
 
+DEFAULT_GEMINI_MODELS: Tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+
+
 def is_vision_provider_configured() -> bool:
     """Return True when at least one backend image-capable diagnosis provider is configured."""
     keys = _get_runtime_keys()
     return bool(keys["gemini_key"] or keys["openai_key"] or keys["hf_token"])
+
+
+def is_gemini_configured() -> bool:
+    """Return True when GEMINI_API_KEY is configured on the backend."""
+    return bool(_get_runtime_keys()["gemini_key"])
+
+
+def get_gemini_candidate_models(keys: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Return deduplicated active Gemini candidate models starting with configured GEMINI_MODEL."""
+    runtime_keys = keys if keys is not None else _get_runtime_keys()
+    candidates: List[str] = []
+    for candidate in (runtime_keys.get("gemini_model"), *DEFAULT_GEMINI_MODELS):
+        cleaned = str(candidate or "").strip()
+        if cleaned and cleaned not in candidates:
+            candidates.append(cleaned)
+    return candidates
+
+
+def _extract_gemini_text_parts(parts: Any) -> Tuple[str, bool]:
+    """Collect non-thinking text parts from a Gemini candidate payload."""
+    if not isinstance(parts, list):
+        return "", False
+    chunks: List[str] = []
+    saw_thoughts = False
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if part.get("thought"):
+            saw_thoughts = True
+            continue
+        text = part.get("text")
+        if isinstance(text, str) and text:
+            chunks.append(text)
+    return "".join(chunks).strip(), saw_thoughts
+
+
+def extract_json_object(raw_text: Any) -> Optional[Dict[str, Any]]:
+    """Safely extract the first JSON object from plain or Markdown-fenced model output."""
+    if not isinstance(raw_text, str):
+        return None
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return None
+
+    candidates: List[str] = []
+    fenced_blocks = re.findall(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, flags=re.IGNORECASE)
+    for block in fenced_blocks:
+        stripped = block.strip()
+        if stripped:
+            candidates.append(stripped)
+    candidates.append(cleaned)
+
+    decoder = json.JSONDecoder()
+    for text in candidates:
+        try:
+            direct = json.loads(text)
+            if isinstance(direct, dict):
+                return direct
+        except Exception:
+            pass
+
+        idx = 0
+        while idx < len(text):
+            brace_pos = text.find("{", idx)
+            if brace_pos == -1:
+                break
+            try:
+                obj, _ = decoder.raw_decode(text, brace_pos)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                pass
+            idx = brace_pos + 1
+    return None
+
+
+def _validate_vision_json(parsed: Optional[Dict[str, Any]]) -> Tuple[bool, str]:
+    """Verify required structured diagnosis fields and types from a vision JSON payload."""
+    if not isinstance(parsed, dict):
+        return False, "not_a_json_object"
+    is_plant = parsed.get("is_plant")
+    if not isinstance(is_plant, bool):
+        return False, "missing_or_invalid_is_plant"
+    if is_plant:
+        disease = parsed.get("disease")
+        if not isinstance(disease, str) or not disease.strip():
+            return False, "missing_or_invalid_disease"
+        if "confidence" in parsed and parsed["confidence"] is not None:
+            conf = parsed["confidence"]
+            if isinstance(conf, bool):
+                return False, "invalid_confidence_type"
+            try:
+                conf_val = float(conf)
+            except (TypeError, ValueError):
+                return False, "invalid_confidence_value"
+            if conf_val < 0 or conf_val > 100:
+                return False, "confidence_out_of_range"
+    for list_field in ("visual_signs", "alternative_diseases"):
+        if list_field in parsed and parsed[list_field] is not None and not isinstance(parsed[list_field], list):
+            return False, f"invalid_{list_field}"
+    if "explanation" in parsed and parsed["explanation"] is not None and not isinstance(parsed["explanation"], str):
+        return False, "invalid_explanation"
+    return True, ""
 
 
 def _gemini_generation_config(
@@ -1018,7 +1124,7 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
     if cf_ready and not needs_vision:
         configured_defaults.append(("cloudflare", keys["cloudflare_model"]))
     if keys["gemini_key"]:
-        for g_mod in (keys["gemini_model"], "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+        for g_mod in get_gemini_candidate_models(keys):
             if ("gemini", g_mod) not in configured_defaults:
                 configured_defaults.append(("gemini", g_mod))
     if keys["openai_key"]:
@@ -1950,10 +2056,7 @@ async def generate_vision_json(
     b64 = base64.b64encode(image_bytes).decode("ascii")
 
     if keys["gemini_key"]:
-        gemini_vision_candidates = []
-        for candidate in (keys["gemini_model"], "gemini-3.5-flash-lite", "gemini-3.8-flash"):
-            if candidate and candidate not in gemini_vision_candidates:
-                gemini_vision_candidates.append(candidate)
+        gemini_vision_candidates = get_gemini_candidate_models(keys)
 
         base_contents = [
             {
@@ -1978,17 +2081,74 @@ async def generate_vision_json(
                 async with httpx.AsyncClient(timeout=35.0) as client:
                     res = await client.post(url, headers={"x-goog-api-key": keys["gemini_key"]}, json=payload)
                 if res.status_code == 200:
-                    parts = (res.json().get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-                    raw_txt = "".join(p.get("text", "") for p in parts if p.get("text")).strip()
-                    parsed = json.loads(raw_txt)
-                    if isinstance(parsed, dict):
+                    data = res.json()
+                    if not isinstance(data, dict):
+                        logger.warning(
+                            "Gemini vision unexpected payload type | model=%s type=%s",
+                            g_model,
+                            type(data).__name__,
+                        )
+                        continue
+                    candidates = data.get("candidates")
+                    first_cand = (
+                        candidates[0]
+                        if isinstance(candidates, list) and candidates and isinstance(candidates[0], dict)
+                        else {}
+                    )
+                    finish_reason = first_cand.get("finishReason")
+                    prompt_feedback = data.get("promptFeedback")
+                    block_reason = prompt_feedback.get("blockReason") if isinstance(prompt_feedback, dict) else None
+                    content_obj = first_cand.get("content")
+                    parts = content_obj.get("parts", []) if isinstance(content_obj, dict) else []
+                    raw_txt, saw_thoughts = _extract_gemini_text_parts(parts)
+                    if not raw_txt:
+                        logger.warning(
+                            "Gemini vision empty text response | model=%s finish_reason=%s block_reason=%s saw_thoughts=%s",
+                            g_model,
+                            finish_reason or "unknown",
+                            block_reason or "none",
+                            saw_thoughts,
+                        )
+                        continue
+                    parsed = extract_json_object(raw_txt)
+                    is_valid, reason = _validate_vision_json(parsed)
+                    if is_valid and parsed is not None:
                         parsed["model"] = f"Gemini Vision · {g_model}"
                         return parsed
-                logger.warning("Gemini vision unavailable | model=%s status=%d", g_model, res.status_code)
+                    logger.warning(
+                        "Gemini vision invalid JSON output | model=%s reason=%s finish_reason=%s saw_thoughts=%s",
+                        g_model,
+                        reason or "malformed_json",
+                        finish_reason or "unknown",
+                        saw_thoughts,
+                    )
+                    continue
+
+                raw_body = ""
+                try:
+                    text_attr = getattr(res, "text", None)
+                    if isinstance(text_attr, str) and text_attr.strip():
+                        raw_body = text_attr
+                    else:
+                        raw_body = json.dumps(res.json())
+                except Exception:
+                    raw_body = ""
+                classified = _classify_http_status("gemini", res.status_code, raw_body)
+                logger.warning(
+                    "Gemini vision HTTP error | model=%s status=%d code=%s reason=%s",
+                    g_model,
+                    res.status_code,
+                    classified.code,
+                    classified.message,
+                )
                 if res.status_code in (401, 403):
                     break
             except Exception as exc:
-                logger.warning("Gemini vision request failed | model=%s error=%s", g_model, type(exc).__name__)
+                logger.warning(
+                    "Gemini vision request failed | model=%s error=%s",
+                    g_model,
+                    type(exc).__name__,
+                )
 
     if keys["openai_key"]:
         payload = {
@@ -2014,10 +2174,14 @@ async def generate_vision_json(
                 )
             if res.status_code == 200:
                 raw_txt = res.json()["choices"][0]["message"]["content"]
-                parsed = json.loads(raw_txt)
-                if isinstance(parsed, dict):
+                parsed = extract_json_object(raw_txt)
+                is_valid, reason = _validate_vision_json(parsed)
+                if is_valid and parsed is not None:
                     parsed["model"] = f"OpenAI Vision · {keys['openai_model']}"
                     return parsed
+                logger.warning("OpenAI vision invalid JSON output | reason=%s", reason or "malformed_json")
+            else:
+                logger.warning("OpenAI vision HTTP error | status=%d", res.status_code)
         except Exception as exc:
             logger.warning("OpenAI vision JSON call failed: %s", type(exc).__name__)
 

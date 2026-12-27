@@ -20,8 +20,11 @@ from db_models import DiseaseDetectionRecordModel, UserModel
 from routers.farmer import resolve_auth_token
 from services.ai_provider_service import (
     AIProviderError,
+    extract_json_object,
     generate_ai_completion,
     generate_vision_json,
+    get_gemini_candidate_models,
+    is_gemini_configured,
     is_vision_provider_configured,
     resolve_disease_text_model,
 )
@@ -474,10 +477,21 @@ async def analyze_leaf(
                     if matched:
                         confidence = round(float(best["score"]) * 100, 1)
                         result = {
-                            "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
-                            "confidence": confidence, "severity": "Needs field confirmation", "symptoms": matched.get("symptoms", []),
-                            "treatment": _safe_photo_treatment(matched), "videos": matched.get("videos", []),
-                            "detectedVia": "Plant disease image classifier (Hugging Face)",
+                            "found": True,
+                            "status": "identified",
+                            "disease": matched["disease"],
+                            "crop": matched["crop"],
+                            "confidence": confidence,
+                            "severity": "Needs field confirmation",
+                            "symptoms": matched.get("symptoms", []),
+                            "explanation": (
+                                f"Primary visual AI reasoning was unavailable for this photo, so the backup plant-disease "
+                                f"image classifier matched leaf patterns to {matched['crop']} — {matched['disease']} "
+                                f"({confidence}% classifier score). Verify the visible symptoms below or with your local KVK before spraying."
+                            ),
+                            "treatment": _safe_photo_treatment(matched),
+                            "videos": matched.get("videos", []),
+                            "detectedVia": "Plant disease image classifier (Hugging Face fallback)",
                         }
                         _persist_disease_record("image", result, authorization)
                         return result
@@ -544,6 +558,83 @@ def _persist_disease_record(
         print("Disease record persistence skipped:", type(exc).__name__)
 
 
+def _parse_symptom_payload(raw_text: str) -> Optional[Dict[str, Any]]:
+    """Extract and validate structured symptom diagnosis JSON returned by an AI model."""
+    parsed = extract_json_object(raw_text)
+    if not isinstance(parsed, dict):
+        return None
+    disease = parsed.get("disease")
+    if not isinstance(disease, str) or not disease.strip():
+        return None
+    if "confidence" not in parsed or parsed["confidence"] is None or isinstance(parsed["confidence"], bool):
+        return None
+    try:
+        confidence = float(parsed["confidence"])
+    except (TypeError, ValueError):
+        return None
+    if confidence < 0 or confidence > 100:
+        return None
+    normalized_confidence = confidence * 100 if confidence <= 1 else confidence
+    matching_signs = parsed.get("matching_signs", [])
+    if matching_signs is None:
+        matching_signs = []
+    if not isinstance(matching_signs, list):
+        return None
+    explanation = parsed.get("explanation", "")
+    if explanation is None:
+        explanation = ""
+    if not isinstance(explanation, str):
+        return None
+    return {
+        "disease": disease.strip(),
+        "crop": str(parsed.get("crop") or "").strip(),
+        "confidence": normalized_confidence,
+        "matching_signs": matching_signs,
+        "explanation": explanation,
+    }
+
+
+def _build_symptom_result(
+    parsed: Dict[str, Any],
+    res: Dict[str, Any],
+    crop_hint: str,
+    authorization: Optional[str],
+) -> Dict[str, Any]:
+    confidence = float(parsed["confidence"])
+    matched = _match_disease_label(parsed["disease"], crop_hint or parsed.get("crop", ""))
+    if matched and confidence >= 65:
+        healthy = "healthy" in matched["disease"].lower()
+        result = {
+            "found": True,
+            "status": "identified",
+            "disease": matched["disease"],
+            "crop": matched["crop"],
+            "confidence": round(min(confidence, 95), 1),
+            "severity": "None" if healthy else "Needs field confirmation",
+            "symptoms": matched.get("symptoms", []),
+            "observations": parsed.get("matching_signs", []),
+            "explanation": parsed.get("explanation", ""),
+            "treatment": _safe_photo_treatment(matched),
+            "videos": matched.get("videos", []),
+            "detectedVia": f"{res['source'].title()} symptom reasoning · {res['model']}",
+        }
+        _persist_disease_record("symptoms", result, authorization)
+        return result
+    return {
+        "found": False,
+        "status": "uncertain",
+        "message": "These symptoms are not enough to identify one disease reliably.",
+        "explanation": parsed.get("explanation") or "More field details or a clear photo are needed.",
+        "observations": parsed.get("matching_signs", []),
+        "guidance": [
+            "Tell us the crop and whether symptoms are on old or new leaves.",
+            "Describe the colour and shape of marks and how quickly they spread.",
+            "Ask a local KVK/agriculture officer to confirm before spraying.",
+        ],
+        "detectedVia": f"{res['source'].title()} symptom reasoning · {res['model']}",
+    }
+
+
 @router.post("/diagnose-text")
 async def diagnose_by_symptoms(payload: SymptomQuery, authorization: Optional[str] = Header(None)):
     """Compare farmer-described symptoms with crop-specific disease records using configured AI or symptom catalog matching."""
@@ -564,6 +655,11 @@ async def diagnose_by_symptoms(payload: SymptomQuery, authorization: Optional[st
         f"Farmer description: {description}\nCandidate records: {json.dumps(candidates, ensure_ascii=False)}"
     )
     target_model = resolve_disease_text_model(payload.model)
+    last_error: Optional[AIProviderError] = None
+    saw_invalid_output = False
+    first_source = ""
+    first_model = ""
+
     try:
         res = await generate_ai_completion(
             system_prompt="You are a plant pathology assistant. Return valid JSON only with no markdown fence.",
@@ -573,48 +669,69 @@ async def diagnose_by_symptoms(payload: SymptomQuery, authorization: Optional[st
             temperature=0.1,
             max_tokens=400,
         )
-        raw_txt = res["content"].strip()
-        json_match = re.search(r"\{.*\}", raw_txt, re.S)
-        parsed = json.loads(json_match.group(0) if json_match else raw_txt)
-        confidence = float(parsed.get("confidence", 0))
-        confidence = confidence * 100 if confidence <= 1 else confidence
-        label = str(parsed.get("disease", ""))
-        matched = _match_disease_label(label, payload.crop or str(parsed.get("crop", "")))
-        if matched and confidence >= 65:
-            healthy = "healthy" in matched["disease"].lower()
-            result = {
-                "found": True, "status": "identified", "disease": matched["disease"], "crop": matched["crop"],
-                "confidence": round(min(confidence, 95), 1), "severity": "None" if healthy else "Needs field confirmation",
-                "symptoms": matched.get("symptoms", []), "observations": parsed.get("matching_signs", []),
-                "explanation": parsed.get("explanation", ""), "treatment": _safe_photo_treatment(matched),
-                "videos": matched.get("videos", []), "detectedVia": f"{res['source'].title()} symptom reasoning · {res['model']}",
-            }
-            _persist_disease_record("symptoms", result, authorization)
-            return result
-        return {
-            "found": False, "status": "uncertain", "message": "These symptoms are not enough to identify one disease reliably.",
-            "explanation": parsed.get("explanation", "More field details or a clear photo are needed."),
-            "observations": parsed.get("matching_signs", []),
-            "guidance": ["Tell us the crop and whether symptoms are on old or new leaves.", "Describe the colour and shape of marks and how quickly they spread.", "Ask a local KVK/agriculture officer to confirm before spraying."],
-            "detectedVia": f"{res['source'].title()} symptom reasoning · {res['model']}",
-        }
+        first_source = str(res.get("source") or "")
+        first_model = str(res.get("model") or "")
+        parsed = _parse_symptom_payload(res.get("content", ""))
+        if parsed is not None:
+            return _build_symptom_result(parsed, res, payload.crop or "", authorization)
+        saw_invalid_output = True
+        print("Cloud symptom diagnosis parse fallback:", first_source or "unknown", first_model or "unknown")
     except AIProviderError as error:
+        last_error = error
         print("Cloud symptom diagnosis unavailable/error:", error.code)
-        if error.code not in {"NO_AI_PROVIDER"}:
-            status_val = "model_unavailable" if error.code == "MODEL_UNAVAILABLE" else "provider_unavailable"
-            return {
-                "found": False,
-                "status": status_val,
-                "message": error.message,
-                "explanation": "Use the 'Search Disease Directly' tab to browse the 190+ verified disease catalog, or try again shortly.",
-                "guidance": [
-                    "Retry in a moment if a serverless AI worker is waking up.",
-                    "Browse verified diseases in the 'Search Disease Directly' tab.",
-                    "Confirm with your local KVK/agriculture officer before spraying.",
-                ],
-            }
-    except (ValueError, KeyError, json.JSONDecodeError) as error:
-        print("Cloud symptom diagnosis parse fallback:", type(error).__name__)
+
+    # In automatic cloud mode (no explicit model override and not pinned to remote Ollama),
+    # retry configured Gemini models if Cloudflare/primary failed or returned invalid structured JSON.
+    if target_model is None and (last_error is None or last_error.code != "NO_AI_PROVIDER") and is_gemini_configured():
+        for gem_model in get_gemini_candidate_models():
+            if first_source == "gemini" and first_model == gem_model:
+                continue
+            try:
+                gem_res = await generate_ai_completion(
+                    system_prompt="You are a plant pathology assistant. Return valid JSON only with no markdown fence.",
+                    user_prompt=prompt,
+                    history=[],
+                    requested_model=f"gemini:{gem_model}",
+                    temperature=0.1,
+                    max_tokens=400,
+                )
+                parsed_gem = _parse_symptom_payload(gem_res.get("content", ""))
+                if parsed_gem is not None:
+                    return _build_symptom_result(parsed_gem, gem_res, payload.crop or "", authorization)
+                saw_invalid_output = True
+                print("Gemini symptom diagnosis returned invalid JSON:", gem_model)
+            except AIProviderError as error:
+                last_error = error
+                print("Gemini symptom diagnosis fallback error:", gem_model, error.code)
+                if error.code == "AUTH_ERROR":
+                    break
+
+    if last_error is not None and last_error.code != "NO_AI_PROVIDER":
+        status_val = "model_unavailable" if last_error.code == "MODEL_UNAVAILABLE" else "provider_unavailable"
+        return {
+            "found": False,
+            "status": status_val,
+            "message": last_error.message,
+            "explanation": "Use the 'Search Disease Directly' tab to browse the 190+ verified disease catalog, or try again shortly.",
+            "guidance": [
+                "Retry in a moment if a serverless AI worker is waking up.",
+                "Browse verified diseases in the 'Search Disease Directly' tab.",
+                "Confirm with your local KVK/agriculture officer before spraying.",
+            ],
+        }
+
+    if saw_invalid_output:
+        return {
+            "found": False,
+            "status": "provider_unavailable",
+            "message": "AI symptom reasoning returned an unexpected response right now. Please try again shortly.",
+            "explanation": "Use the 'Search Disease Directly' tab to browse the 190+ verified disease catalog, or try again shortly.",
+            "guidance": [
+                "Wait a moment and retry describing the symptoms.",
+                "Browse verified diseases in the 'Search Disease Directly' tab.",
+                "Confirm with your local KVK/agriculture officer before spraying.",
+            ],
+        }
 
     return {
         "found": False, "status": "model_unavailable", "message": "AI symptom reasoning is not configured right now.",
