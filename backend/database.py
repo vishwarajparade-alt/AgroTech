@@ -112,6 +112,7 @@ def normalize_sqlalchemy_url(raw_url: str) -> tuple[str, Dict[str, Any]]:
         url = urlunparse(parsed._replace(query=urlencode(filtered_pairs)))
     elif parsed.scheme.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+        connect_args["timeout"] = 15
 
     return url, connect_args
 

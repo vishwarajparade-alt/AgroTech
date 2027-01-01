@@ -7,18 +7,21 @@ compile cleanly with utf8mb4, foreign keys, cascade deletes, and unique constrai
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Any, Dict, Optional
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
     JSON,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -66,6 +69,12 @@ class UserModel(Base):
     disease_records: Mapped[list["DiseaseDetectionRecordModel"]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    crop_allocations: Mapped[list["FarmCropAllocationModel"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    farm_plots: Mapped[list["FarmPlotModel"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class FarmerProfileModel(Base):
@@ -82,9 +91,17 @@ class FarmerProfileModel(Base):
     district: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     taluka: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     village: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    country: Mapped[str] = mapped_column(String(80), default="India", nullable=False)
     farm_area: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    total_farm_acres: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
+    latitude: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 6), nullable=True)
+    longitude: Mapped[Optional[Decimal]] = mapped_column(Numeric(9, 6), nullable=True)
+    location_permission_status: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
+    location_source: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
     soil_type: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     water_availability: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    irrigation_facilities: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    water_source: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
     current_crop: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
     current_crop_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     season: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
@@ -267,3 +284,65 @@ class DiseaseDetectionRecordModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True, nullable=False)
 
     user: Mapped[Optional["UserModel"]] = relationship(back_populates="disease_records")
+
+
+class FarmPlotModel(Base):
+    __tablename__ = "farm_plots"
+    __table_args__ = {
+        "mysql_engine": "InnoDB",
+        "mysql_charset": "utf8mb4",
+        "mysql_collate": "utf8mb4_unicode_ci",
+    }
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    plot_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    acres: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    soil_type: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    water_availability: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    irrigation_facility: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    water_source: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
+
+    user: Mapped["UserModel"] = relationship(back_populates="farm_plots")
+    allocations: Mapped[list["FarmCropAllocationModel"]] = relationship(back_populates="plot")
+
+
+class FarmCropAllocationModel(Base):
+    __tablename__ = "farm_crop_allocations"
+    __table_args__ = (
+        Index("ix_farm_crop_alloc_user_status", "user_id", "crop_status"),
+        {
+            "mysql_engine": "InnoDB",
+            "mysql_charset": "utf8mb4",
+            "mysql_collate": "utf8mb4_unicode_ci",
+        },
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    plot_id: Mapped[Optional[str]] = mapped_column(
+        String(64), ForeignKey("farm_plots.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    crop_id: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
+    crop_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    variety: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    allocated_acres: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    season: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    planting_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    current_growth_stage: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)
+    crop_status: Mapped[str] = mapped_column(String(32), default="planned", index=True, nullable=False)
+    irrigation_info: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
+    soil_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False)
+
+    user: Mapped["UserModel"] = relationship(back_populates="crop_allocations")
+    plot: Mapped[Optional["FarmPlotModel"]] = relationship(back_populates="allocations")

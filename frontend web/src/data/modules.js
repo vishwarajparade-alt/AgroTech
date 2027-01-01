@@ -17,6 +17,7 @@ import {
   Landmark,
   History,
   FileBarChart,
+  ClipboardCheck,
   Settings,
   BrainCircuit,
 } from 'lucide-react'
@@ -48,7 +49,7 @@ export const MODULE_GROUPS = [
   },
   {
     label: 'Support',
-    items: ['schemes', 'farm-history', 'reports', 'settings'],
+    items: ['schemes', 'farm-history', 'proposals', 'reports', 'settings'],
   },
 ]
 
@@ -275,6 +276,19 @@ export const MODULES = {
       { label: 'Reports Filed', value: '18' },
     ],
     insight: 'Your best-performing season was Rabi 2024 — cotton at 21 q/acre.',
+  },
+  proposals: {
+    id: 'proposals',
+    path: '/proposals',
+    label: 'Proposals & Approvals',
+    icon: ClipboardCheck,
+    description: 'Staged farm change proposals, review decisions, and append-only audit log.',
+    metrics: [
+      { label: 'Workflows', value: '4 types' },
+      { label: 'Audit Trail', value: 'Append-Only' },
+      { label: 'Privacy', value: 'My Farm Only' },
+    ],
+    insight: 'Every crop, budget, seasonal, and harvest change is validated against live state before applying.',
   },
   reports: {
     id: 'reports',

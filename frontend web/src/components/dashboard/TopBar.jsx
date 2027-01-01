@@ -6,6 +6,7 @@ import { useAuth } from '../../context/AuthContext.jsx'
 import { useLanguage } from '../../context/LanguageContext.jsx'
 import { t } from '../../data/translations.js'
 import { useTheme } from '../../context/ThemeContext.jsx'
+import ModeSwitcher from './ModeSwitcher.jsx'
 
 const LANG_OPTIONS = [
   { code: 'en', label: 'English' },
@@ -60,7 +61,7 @@ export default function TopBar({ onMenuClick }) {
   const translatedTitle = moduleKeyMap[pathname] ? t(moduleKeyMap[pathname], lang) : mod.label
 
   return (
-    <header className="app-topbar sticky top-0 z-30 flex items-center gap-2.5 border-b px-4 py-3 sm:px-6">
+    <header className="app-topbar sticky top-0 z-30 flex items-center gap-1.5 border-b px-3 py-2.5 sm:gap-2.5 sm:px-6 sm:py-3">
       <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
@@ -82,13 +83,19 @@ export default function TopBar({ onMenuClick }) {
         </button>
       </div>
 
-      <div className="min-w-0">
+      <div className="hidden min-w-0 sm:block">
         <p className="truncate font-display text-sm font-bold text-ink sm:text-base">{translatedTitle}</p>
         <p className="hidden truncate text-xs text-ink-soft sm:block">{mod.description}</p>
       </div>
 
-      <div className="ml-auto flex items-center gap-2 sm:gap-3">
-        <div className="hidden items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-sm text-ink-soft md:flex">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-3">
+        <div className="hidden sm:block">
+          <ModeSwitcher />
+        </div>
+        <div className="sm:hidden">
+          <ModeSwitcher compact />
+        </div>
+        <div className="hidden items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-sm text-ink-soft xl:flex">
           <Search className="h-4 w-4" />
           <input
             placeholder={t('common.search', lang)}
@@ -100,12 +107,13 @@ export default function TopBar({ onMenuClick }) {
         <div className="relative" data-agrotech-no-translate>
           <button
             onClick={() => setLangOpen((o) => !o)}
-            className="flex items-center gap-1.5 rounded-xl border border-agri/30 bg-white px-3 py-2 text-xs font-bold text-agri shadow-xs hover:bg-emerald/10 transition-all"
+            className="flex items-center gap-1 rounded-xl border border-agri/30 bg-white px-2 py-1.5 text-[11px] font-bold text-agri shadow-xs transition-all hover:bg-emerald/10 sm:gap-1.5 sm:px-3 sm:py-2 sm:text-xs"
             title="Choose Language (English / मराठी / हिंदी)"
           >
-            <Languages className="h-4 w-4 text-agri" />
-            <span>{currentLangLabel}</span>
-            <ChevronDown className="h-3 w-3" />
+            <Languages className="h-3.5 w-3.5 text-agri sm:h-4 sm:w-4" />
+            <span className="hidden sm:inline">{currentLangLabel}</span>
+            <span className="uppercase sm:hidden">{lang}</span>
+            <ChevronDown className="hidden h-3 w-3 sm:inline" />
           </button>
           {langOpen && (
             <div className="absolute right-0 top-full mt-2 w-36 overflow-hidden rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] shadow-card z-50">
@@ -133,7 +141,7 @@ export default function TopBar({ onMenuClick }) {
 
         {/* Language & Notifications */}
 
-        <button className="relative rounded-xl border border-border bg-surface p-2.5 text-muted hover:text-primary">
+        <button className="relative hidden rounded-xl border border-border bg-surface p-2.5 text-muted hover:text-primary sm:inline-flex">
           <Bell className="h-4 w-4" />
           <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-agri" />
         </button>
@@ -141,7 +149,7 @@ export default function TopBar({ onMenuClick }) {
         <div className="relative">
           <button
             onClick={() => setProfileOpen((o) => !o)}
-            className="flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] py-1.5 pl-1.5 pr-3"
+            className="flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-1 sm:py-1.5 sm:pl-1.5 sm:pr-3"
           >
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--app-bg)] text-xs font-bold text-[var(--app-primary)]">
               {initials}

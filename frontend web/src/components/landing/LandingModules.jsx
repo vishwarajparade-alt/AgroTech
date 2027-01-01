@@ -40,14 +40,14 @@ export default function LandingModules() {
               key={id}
               module={MODULES[id]}
               delay={i * 0.05}
-              onClick={() => navigate(id === 'crop-recommendation' ? '/crop-recommendation' : `/dashboard/${id}`)}
+              onClick={() => navigate(MODULES[id]?.path || '/dashboard')}
             />
           ))}
         </div>
 
         <Reveal className="mt-10 text-center">
           <Link
-            to="/dashboard/dashboard"
+            to="/dashboard"
             className="group inline-flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-6 py-3 text-sm font-semibold text-ink shadow-card transition-colors hover:border-emerald/40 hover:text-agri"
           >
             See all AI modules in the dashboard

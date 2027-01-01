@@ -1,4 +1,4 @@
-import apiClient, { mockResponse } from './api.js'
+import apiClient from './api.js'
 
 const defaultProfile = {
   name: 'Ramesh Patil',
@@ -23,7 +23,7 @@ function mergeSavedWeatherLocation(profile) {
   try {
     const previous = JSON.parse(saved)
     if (previous.email && profile.email && previous.email.toLowerCase() !== profile.email.toLowerCase()) {
-      return previous
+      return profile
     }
     const sameCrop = previous.currentCrop && profile.currentCrop && previous.currentCrop.toLocaleLowerCase() === profile.currentCrop.toLocaleLowerCase()
     const keepSavedCrop = previous.currentCrop && (!profile.currentCrop || sameCrop)
@@ -130,6 +130,10 @@ export async function loginFarmer(credentials) {
 }
 
 export async function getProfile() {
+  const token = localStorage.getItem('agrotech_token')
+  if (!token) {
+    throw new Error('Please log in to view your farmer profile.')
+  }
   try {
     const res = await apiClient.get('/api/farmer/profile')
     if (res.data) {
@@ -138,18 +142,78 @@ export async function getProfile() {
       return profile
     }
   } catch (error) {
-    console.warn('Backend profile fetch failed, using local profile:', error)
-  }
-
-  const saved = localStorage.getItem('agrotech_user')
-  if (saved) {
-    try {
-      return JSON.parse(saved)
-    } catch {
-      // fallback
+    const status = error?.response?.status
+    if (status === 401 || status === 403) {
+      throw error
     }
+    console.warn('Backend profile fetch failed, using cached authenticated profile:', error)
+    const saved = localStorage.getItem('agrotech_user')
+    if (saved) {
+      try {
+        return JSON.parse(saved)
+      } catch {
+        // ignore malformed cache
+      }
+    }
+    throw error
   }
-  const res = await mockResponse(defaultProfile)
+  throw new Error('Could not load farmer profile.')
+}
+
+export async function reverseGeocodeLocation(lat, lon) {
+  const res = await apiClient.get('/api/location/reverse-geocode', {
+    params: { lat, lon },
+    timeout: 10000,
+  })
+  return res.data
+}
+
+export async function getFarmAllocations() {
+  const res = await apiClient.get('/api/farmer/allocations')
+  return res.data
+}
+
+export async function createFarmAllocation(payload) {
+  const res = await apiClient.post('/api/farmer/allocations', payload)
+  return res.data
+}
+
+export async function updateFarmAllocation(allocationId, payload) {
+  const res = await apiClient.put(`/api/farmer/allocations/${encodeURIComponent(allocationId)}`, payload)
+  return res.data
+}
+
+export async function deleteFarmAllocation(allocationId, confirm = false) {
+  const res = await apiClient.delete(`/api/farmer/allocations/${encodeURIComponent(allocationId)}`, {
+    params: { confirm },
+  })
+  return res.data
+}
+
+export async function getFarmDashboardSummary() {
+  const res = await apiClient.get('/api/farmer/dashboard-summary')
+  return res.data
+}
+
+export async function getFarmPlots() {
+  const res = await apiClient.get('/api/farmer/plots')
+  return res.data
+}
+
+export async function createFarmPlot(payload) {
+  const res = await apiClient.post('/api/farmer/plots', payload)
+  return res.data
+}
+
+export async function updateFarmPlot(plotId, payload) {
+  const res = await apiClient.put(`/api/farmer/plots/${encodeURIComponent(plotId)}`, payload)
+  return res.data
+}
+
+export async function deleteFarmPlot(plotId, confirm = false) {
+  const res = await apiClient.delete(`/api/farmer/plots/${encodeURIComponent(plotId)}`, {
+    params: { confirm },
+  })
   return res.data
 }
 
@@ -179,22 +243,13 @@ export async function saveWeatherLocation(location) {
 }
 
 export async function updateProfile(data) {
-  try {
-    const res = await apiClient.put('/api/farmer/profile', data)
-    if (res.data) {
-      const profile = { ...mergeSavedWeatherLocation(res.data), ...data }
-      localStorage.setItem('agrotech_user', JSON.stringify(profile))
-      return profile
-    }
-  } catch (error) {
-    console.warn('Backend profile update failed, updating local state:', error)
+  const res = await apiClient.put('/api/farmer/profile', data)
+  if (res.data) {
+    const profile = mergeSavedWeatherLocation(res.data)
+    localStorage.setItem('agrotech_user', JSON.stringify(profile))
+    return profile
   }
-
-  const saved = localStorage.getItem('agrotech_user')
-  const current = saved ? JSON.parse(saved) : defaultProfile
-  const merged = { ...current, ...data }
-  localStorage.setItem('agrotech_user', JSON.stringify(merged))
-  return merged
+  throw new Error('Profile update did not return farmer data.')
 }
 
 export async function getCropRecommendationHistory() {
@@ -226,6 +281,46 @@ export async function addFarmHistory(record) {
   if (!res.data?.id) {
     throw new Error('The server did not confirm the season record.')
   }
+  return res.data
+}
+
+export async function getCropChangeProposals(mode) {
+  const res = await apiClient.get('/api/farmer/crop-changes', {
+    params: mode ? { mode } : undefined,
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+  })
+  return Array.isArray(res.data?.proposals) ? res.data.proposals : []
+}
+
+export async function previewCropChange(payload, mode) {
+  const res = await apiClient.post('/api/farmer/crop-changes/preview', payload, {
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+  })
+  return res.data
+}
+
+export async function updateCropChangeProposal(proposalId, payload, mode) {
+  const res = await apiClient.put(`/api/farmer/crop-changes/${encodeURIComponent(proposalId)}`, payload, {
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+  })
+  return res.data
+}
+
+export async function approveCropChangeProposal(proposalId, { confirmed = false, mode } = {}) {
+  const res = await apiClient.post(
+    `/api/farmer/crop-changes/${encodeURIComponent(proposalId)}/approve`,
+    { confirmed, ...(mode ? { mode } : {}) },
+    { headers: mode ? { 'X-App-Mode': mode } : undefined }
+  )
+  return res.data
+}
+
+export async function rejectCropChangeProposal(proposalId, { reason, mode } = {}) {
+  const res = await apiClient.post(
+    `/api/farmer/crop-changes/${encodeURIComponent(proposalId)}/reject`,
+    { ...(reason ? { reason } : {}), ...(mode ? { mode } : {}) },
+    { headers: mode ? { 'X-App-Mode': mode } : undefined }
+  )
   return res.data
 }
 

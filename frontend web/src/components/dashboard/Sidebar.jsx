@@ -2,7 +2,9 @@ import { Link, useLocation } from 'react-router-dom'
 import { Sprout, X } from 'lucide-react'
 import { MODULE_GROUPS, MODULES } from '../../data/modules.js'
 import { useLanguage } from '../../context/LanguageContext.jsx'
+import { useAppMode } from '../../context/AppModeContext.jsx'
 import { t } from '../../data/translations.js'
+import ModeSwitcher from './ModeSwitcher.jsx'
 
 // Mapping module group labels to translation keys
 const GROUP_KEY_MAP = {
@@ -39,9 +41,26 @@ const MODULE_KEY_MAP = {
   settings: 'nav.settings',
 }
 
+const DAILY_USE_GROUPS = [
+  {
+    label: 'Daily Guide',
+    items: ['dashboard', 'chat', 'weather', 'cultivation-guide', 'disease-detection', 'crop-recommendation', 'crop-intelligence', 'market-analysis', 'schemes'],
+  },
+  {
+    label: 'Account & Profile',
+    items: ['profile', 'settings'],
+  },
+]
+
+const MY_FARM_GROUPS = MODULE_GROUPS.map((g) =>
+  g.label === 'Workspace' ? { ...g, items: ['dashboard', 'chat', 'profile', 'crop-recommendation', 'decision-engine'] } : g
+)
+
 export default function Sidebar({ open, onClose }) {
   const { pathname } = useLocation()
   const { lang } = useLanguage()
+  const { isDailyUse } = useAppMode()
+  const activeGroups = isDailyUse ? DAILY_USE_GROUPS : MY_FARM_GROUPS
 
   return (
     <>
@@ -78,8 +97,12 @@ export default function Sidebar({ open, onClose }) {
           </button>
         </div>
 
+        <div className="px-4 pb-4">
+          <ModeSwitcher fullWidth />
+        </div>
+
         <nav className="no-scrollbar flex-1 space-y-6 overflow-y-auto px-3 pb-6">
-          {MODULE_GROUPS.map((group) => {
+          {activeGroups.map((group) => {
             const groupTitle = GROUP_KEY_MAP[group.label] ? t(GROUP_KEY_MAP[group.label], lang) : group.label
             return (
               <div key={group.label}>

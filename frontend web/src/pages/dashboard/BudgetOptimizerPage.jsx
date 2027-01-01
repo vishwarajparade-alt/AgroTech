@@ -1,537 +1,1492 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { useForm } from 'react-hook-form'
-import { ExternalLink, RefreshCw, Wallet } from 'lucide-react'
+import {
+  AlertTriangle,
+  Calculator,
+  CheckCircle2,
+  ExternalLink,
+  History,
+  Info,
+  Layers,
+  Lock,
+  Plus,
+  RefreshCw,
+  Scale,
+  Sprout,
+  Trash2,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react'
 import SectionHeader from '../../components/shared/SectionHeader.jsx'
 import GlassCard from '../../components/shared/GlassCard.jsx'
 import StatsCard from '../../components/shared/StatsCard.jsx'
 import MetricBar from '../../components/shared/MetricBar.jsx'
+import { ProvenanceBadge } from '../../components/dashboard/CropComparisonPanel.jsx'
+import BudgetVarianceDashboard from '../../components/dashboard/BudgetVarianceDashboard.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
-import { areaAcres, estimateBudget, getBudgetPriceReference, getCropBudgetReference } from '../../services/budgetService.js'
-import { getFarmerCropGuide } from '../../services/knowledgeService.js'
-import { getCropRecommendation, getCropRecommendationHistory, updateProfile } from '../../services/farmerService.js'
+import { APP_MODES, useAppMode } from '../../context/AppModeContext.jsx'
+import { useToast } from '../../components/shared/Toast.jsx'
+import {
+  addActualExpenseRecord,
+  calculateBudgetPlan,
+  compareBudgetRevisions,
+  getBudgetCategories,
+  getBudgetDashboard,
+  getBudgetHistory,
+  getBudgetPriceReference,
+  saveConfirmedBudgetPlan,
+} from '../../services/budgetService.js'
+import { getCropNames } from '../../services/knowledgeService.js'
+import {
+  getCropRecommendation,
+  getCropRecommendationHistory,
+  getFarmDashboardSummary,
+} from '../../services/farmerService.js'
 
-const field = 'w-full rounded-xl border border-[var(--app-border)] bg-white px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-soft/50 shadow-sm focus:border-emerald focus:outline-none'
-const label = 'mb-1.5 block text-xs font-semibold text-ink-soft'
-const rupees = (value) => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
-const budgetBarTones = ['from-agri to-emerald', 'from-sky to-emerald', 'from-wheat to-earth', 'from-emerald to-forest', 'from-red-400 to-rose-500', 'from-lime to-lime']
-const EMPTY_OBJECT = Object.freeze({})
+const field =
+  'w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2 text-sm text-ink placeholder:text-ink-soft/50 shadow-sm focus:border-emerald focus:outline-none'
+const label = 'mb-1 block text-xs font-semibold text-ink-soft'
+const rupees = (val) =>
+  val == null || !Number.isFinite(Number(val))
+    ? 'Unavailable'
+    : `₹${Number(val).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
-function cropLocation(user) {
-  return user?.weatherLocation || user?.cropRecommendationInputs?.location || [user?.village, user?.district, user?.state].filter(Boolean).join(', ')
-}
+const DEFAULT_CATEGORIES = [
+  { key: 'seeds_planting_material', label: 'Seeds and planting material' },
+  { key: 'land_preparation', label: 'Land preparation' },
+  { key: 'fertilizers', label: 'Fertilizers' },
+  { key: 'organic_manure', label: 'Organic manure' },
+  { key: 'pesticides_protection', label: 'Pesticides and crop protection' },
+  { key: 'irrigation_water', label: 'Irrigation and water' },
+  { key: 'electricity_fuel', label: 'Electricity and fuel' },
+  { key: 'labour', label: 'Labour' },
+  { key: 'machinery_rental', label: 'Machinery and equipment rental' },
+  { key: 'transportation', label: 'Transportation' },
+  { key: 'packaging', label: 'Packaging' },
+  { key: 'storage', label: 'Storage' },
+  { key: 'other_expenses', label: 'Other expenses' },
+]
 
-function locationParts(location, user) {
-  const parts = String(location || '').split(',').map((part) => part.trim()).filter(Boolean)
-  const district = parts.length >= 2 ? parts.at(-2) : user?.district
-  const state = parts.length >= 2 ? parts.at(-1) : user?.state
-  return { district, state }
-}
-
-function cropBudgetState(location, user) {
-  const parts = String(location || '').split(',').map((part) => part.trim()).filter(Boolean)
-  const normalize = (value) => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase()
-  const indiaIndex = parts.findIndex((part) => normalize(part) === 'india')
-  if (indiaIndex > 0) return parts[indiaIndex - 1]
-
-  const profileState = String(user?.state || '').trim()
-  const locationState = parts.find((part) => normalize(part) === normalize(profileState))
-  if (locationState) return locationState
-  if (profileState) return profileState
-  return parts.length >= 3 ? parts.at(-1) : (parts.at(-1) || '')
-}
-
-function nearbySearchUrl(query, location) {
-  const search = `${query}${location?.trim() ? ` near ${location.trim()}` : ''}`
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(search)}`
-}
-
-function savedCategoryCost(plan, category) {
-  if (plan[`${category}Cost`] !== undefined) return plan[`${category}Cost`]
-  const quantity = Number(plan[`${category}Quantity`])
-  const rate = Number(plan[`${category}UnitPrice`])
-  return quantity > 0 && rate > 0 ? String(Math.round(quantity * rate)) : ''
-}
-
-function laborCostFor(inputs = {}) {
-  const workers = Number(inputs.laborWorkerCount)
-  const period = Number(inputs.laborPayMode === 'monthly' ? inputs.laborMonths : inputs.laborDays)
-  const dailyRate = Number(inputs.laborDailyRate)
-  const daysPerPeriod = inputs.laborPayMode === 'monthly' ? 30 : 1
-  return workers > 0 && period > 0 && dailyRate > 0 ? String(Math.round(workers * period * daysPerPeriod * dailyRate)) : ''
-}
-
-function suggestedLaborPlan(area, cropCategory) {
-  if (!area || area <= 0) return null
-  const category = String(cropCategory || '').toLowerCase()
-  // Planning estimate only: small crews for broad-acre crops, more hand work
-  // for vegetables and fruit. Farmers can replace both values with their plan.
-  const workersPerAcre = /vegetable|fruit|horticulture/.test(category) ? 2 : 1
-  const daysPerAcre = /vegetable|fruit|horticulture/.test(category) ? 3 : 2
+function emptyCropEntry(cropName = '', acres = '1', plotId = '', allocationId = '') {
   return {
-    workers: Math.max(1, Math.ceil(area * workersPerAcre)),
-    days: Math.max(1, Math.ceil(area * daysPerAcre)),
+    allocation_id: allocationId || '',
+    crop_name: cropName,
+    acres: String(acres || '1'),
+    plot_id: plotId || '',
+    review_required: false,
+    review_note: '',
+    expense_input_mode: 'total',
+    use_historical_reference: true,
+    expenses: {},
+    expected_yield_per_acre: '',
+    expected_price_per_quintal: '',
+    verified_market_price_per_quintal: '',
+    verified_price_source_note: '',
+    actual_expenses: [],
   }
 }
 
-function budgetAllocationWeights(cropCategory) {
-  const category = String(cropCategory || '').toLowerCase()
-  if (/vegetable/.test(category)) return [10, 18, 6, 8, 22, 8, 12, 8, 4, 4]
-  if (/fruit|horticulture/.test(category)) return [7, 15, 6, 7, 25, 12, 8, 12, 4, 4]
-  return [12, 22, 10, 5, 18, 8, 8, 10, 4, 3]
+function buildPayloadCrops(cropDrafts) {
+  return cropDrafts
+    .filter((c) => c.crop_name.trim() && Number(c.acres) > 0)
+    .map((c) => {
+      const cleanedExpenses = {}
+      Object.entries(c.expenses || {}).forEach(([k, v]) => {
+        if (v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v))) {
+          cleanedExpenses[k] = Number(v)
+        }
+      })
+      return {
+        allocation_id: c.allocation_id || null,
+        crop_name: c.crop_name.trim(),
+        acres: Number(c.acres),
+        plot_id: c.plot_id || null,
+        review_required: Boolean(c.review_required),
+        review_note: c.review_note || null,
+        expense_input_mode: c.expense_input_mode || 'total',
+        use_historical_reference: Boolean(c.use_historical_reference),
+        expenses: cleanedExpenses,
+        expected_yield_per_acre:
+          c.expected_yield_per_acre !== '' && Number(c.expected_yield_per_acre) > 0
+            ? Number(c.expected_yield_per_acre)
+            : null,
+        expected_price_per_quintal:
+          c.expected_price_per_quintal !== '' && Number(c.expected_price_per_quintal) > 0
+            ? Number(c.expected_price_per_quintal)
+            : null,
+        verified_market_price_per_quintal:
+          c.verified_market_price_per_quintal !== '' && Number(c.verified_market_price_per_quintal) > 0
+            ? Number(c.verified_market_price_per_quintal)
+            : null,
+        verified_price_source_note: c.verified_price_source_note || null,
+        actual_expenses: Array.isArray(c.actual_expenses) ? c.actual_expenses : [],
+      }
+    })
 }
 
 export default function BudgetOptimizerPage() {
   const { user, updateUserProfile } = useAuth()
+  const { appMode, isDailyUse, setAppMode } = useAppMode()
+  const { showToast } = useToast()
   const [searchParams] = useSearchParams()
   const requestedRecommendationId = searchParams.get('recommendationId')
-  const storedPlan = user?.budgetPlan || {}
+
+  const [categories, setCategories] = useState(DEFAULT_CATEGORIES)
+  const [catalogNames, setCatalogNames] = useState([])
+  const [farmDashboard, setFarmDashboard] = useState(null)
+  const [budgetDashboard, setBudgetDashboard] = useState(null)
   const [planRecords, setPlanRecords] = useState([])
-  const [selectedRecommendation, setSelectedRecommendation] = useState(null)
-  const [planLoadState, setPlanLoadState] = useState('loading')
-  const [planLoadError, setPlanLoadError] = useState('')
-  const savedPlan = useMemo(() => {
-    if (!selectedRecommendation) return {}
-    const details = selectedRecommendation.farm_details || {}
-    const summary = selectedRecommendation.financial_summary || {}
-    return {
-      ...storedPlan,
-      recommendationId: selectedRecommendation.id,
-      recommendationPlan: Array.isArray(selectedRecommendation.final_plan) ? selectedRecommendation.final_plan : [],
-      recommendationFarmDetails: details,
-      farmerSelectedCrops: selectedRecommendation.farmer_selected_crops || [],
-      aiAlternatives: selectedRecommendation.ai_alternatives || [],
-      totalBudget: selectedRecommendation.budget ?? storedPlan.totalBudget,
-      farmArea: details.farm_area ?? storedPlan.farmArea,
-      plannedTotal: summary.total_investment ?? storedPlan.plannedTotal,
-    }
-  }, [selectedRecommendation, storedPlan])
-  const transferredCropPlan = Array.isArray(savedPlan.recommendationPlan) ? savedPlan.recommendationPlan : []
-  const transferredPlanBudget = Number(savedPlan.plannedTotal) > 0 ? Number(savedPlan.plannedTotal) : null
-  const isTransferredPlanBudget = Boolean(transferredPlanBudget)
-  const savedRecommendation = user?.cropRecommendationInputs || EMPTY_OBJECT
-  const [marketData, setMarketData] = useState(null)
-  const [marketLoading, setMarketLoading] = useState(false)
-  const [marketError, setMarketError] = useState('')
-  const [savedMessage, setSavedMessage] = useState('')
-  const [saveError, setSaveError] = useState('')
-  const [cropGuide, setCropGuide] = useState(null)
-  const [cropEstimate, setCropEstimate] = useState(null)
-  const [cropEstimateState, setCropEstimateState] = useState('idle')
-  const [cropEstimateError, setCropEstimateError] = useState('')
-  const [expandedCrop, setExpandedCrop] = useState(null)
-  const [showLocalCosts, setShowLocalCosts] = useState(false)
-  const [planCostReferences, setPlanCostReferences] = useState({})
-  const [planCostsLoading, setPlanCostsLoading] = useState(false)
-  const initialFarmerBudget = savedPlan.farmerBudget
-    ?? (savedPlan.budgetMode === 'ai' ? (savedRecommendation.total_budget ?? '') : (user?.totalBudget ?? savedRecommendation.total_budget ?? ''))
-  const { register, handleSubmit, watch, setValue, formState: { isSubmitting } } = useForm({
-    defaultValues: {
-      budgetMode: savedPlan.budgetMode || (savedPlan.farmerBudget || user?.totalBudget ? 'farmer' : 'ai'),
-      farmerBudget: initialFarmerBudget,
-      farmArea: user?.farmArea || savedPlan.farmArea || savedRecommendation.farm_area || '',
-      cropName: user?.currentCrop || savedPlan.cropName || savedRecommendation.crop_interest || '',
-      location: cropLocation(user) || savedPlan.location || '',
-      seedCost: savedCategoryCost(savedPlan, 'seed'),
-      fertilizerCost: savedCategoryCost(savedPlan, 'fertilizer'),
-      tractorCost: savedCategoryCost(savedPlan, 'tractor'),
-      sowingCost: savedCategoryCost(savedPlan, 'sowing'),
-      harvestingCost: savedCategoryCost(savedPlan, 'harvesting'),
-      transportCost: savedCategoryCost(savedPlan, 'transport'),
-      laborCost: savedPlan.laborCost ?? (Number(savedPlan.laborDailyRate) > 0 && Number(savedPlan.laborPersonDays) > 0 ? String(Math.round(Number(savedPlan.laborDailyRate) * Number(savedPlan.laborPersonDays))) : ''),
-      laborPayMode: savedPlan.laborPayMode || 'daily',
-      laborWorkerCount: savedPlan.laborWorkerCount ?? (Number(savedPlan.laborPersonDays) > 0 ? 1 : ''),
-      laborDays: savedPlan.laborDays ?? savedPlan.laborPersonDays ?? '',
-      laborDailyRate: savedPlan.laborDailyRate ?? (Number(savedPlan.laborMonthlyRate) > 0 ? String(Number(savedPlan.laborMonthlyRate) / 30) : ''),
-      laborMonths: savedPlan.laborMonths ?? '',
-      irrigationCost: savedCategoryCost(savedPlan, 'irrigation'),
-      pesticideCost: savedCategoryCost(savedPlan, 'pesticide'),
-      otherCost: savedPlan.otherCost ?? (Array.isArray(savedPlan.otherItems) ? String(savedPlan.otherItems.reduce((sum, item) => sum + Math.max(0, Number(item.amount) || 0), 0) || '') : ''),
-    },
+  const [selectedRecommendationId, setSelectedRecommendationId] = useState('')
+  const [revisions, setRevisions] = useState([])
+  const [revisionCompare, setRevisionCompare] = useState(null)
+  const [compareRevA, setCompareRevA] = useState('')
+  const [compareRevB, setCompareRevB] = useState('')
+
+  const [cropDrafts, setCropDrafts] = useState(() => [emptyCropEntry(user?.currentCrop || 'Soybean', 2)])
+  const [newCropName, setNewCropName] = useState('')
+  const [newCropAcres, setNewCropAcres] = useState('1')
+  const [newCropPlotId, setNewCropPlotId] = useState('')
+  const [sharedExpenses, setSharedExpenses] = useState([])
+  const [sharedDraft, setSharedDraft] = useState({ label: '', category: 'other_expenses', amount: '' })
+  const [availableBudget, setAvailableBudget] = useState(user?.totalBudget ? String(user.totalBudget) : '')
+  const [revisionNote, setRevisionNote] = useState('')
+
+  const [calculated, setCalculated] = useState(null)
+  const [calcLoading, setCalcLoading] = useState(false)
+  const [calcError, setCalcError] = useState('')
+
+  const [budgetConfirmed, setBudgetConfirmed] = useState(false)
+  const [savingBudget, setSavingBudget] = useState(false)
+
+  const [actualDraft, setActualDraft] = useState({
+    allocation_id: '',
+    crop_name: '',
+    category: 'seeds_planting_material',
+    amount: '',
+    quantity: '',
+    unit: '',
+    vendor: '',
+    notes: '',
+    paid_at: '',
   })
-  const values = watch()
+  const [actualConfirmed, setActualConfirmed] = useState(false)
+  const [savingActual, setSavingActual] = useState(false)
 
-  useEffect(() => {
-    if (!transferredCropPlan.length) { setPlanCostReferences({}); return undefined }
-    let active = true
-    setPlanCostsLoading(true)
-    const state = selectedRecommendation?.farm_details?.state_country || user?.state || ''
-    Promise.all(transferredCropPlan.map(async (item) => {
-      const key = item.crop_id || item.crop_name
-      const acresForCrop = Number(item.acres)
-      if (!item.crop_name || !(acresForCrop > 0)) return [key, { status: 'unavailable' }]
-      try {
-        const reference = await getCropBudgetReference({ crop: item.crop_name, farmArea: `${acresForCrop} acres`, state })
-        const perAcre = Number(reference.cost_per_acre)
-        const total = Number(reference.total_reference_cost)
-        return [key, perAcre > 0 && total > 0 ? { status: 'ready', perAcre, total, year: reference.reference_year, sourceUrl: reference.source_url } : { status: 'unavailable' }]
-      } catch {
-        return [key, { status: 'unavailable' }]
-      }
-    })).then((entries) => {
-      if (active) setPlanCostReferences(Object.fromEntries(entries))
-    }).finally(() => { if (active) setPlanCostsLoading(false) })
-    return () => { active = false }
-  }, [selectedRecommendation?.id, user?.state])
+  const [marketLoadingIndex, setMarketLoadingIndex] = useState(null)
+  const [marketInfoByCrop, setMarketInfoByCrop] = useState({})
 
-  const planBudgetRows = useMemo(() => transferredCropPlan.map((item) => {
-    const key = item.crop_id || item.crop_name
-    const fetched = planCostReferences[key]
-    const savedTotal = Number(item.estimated_investment)
-    const savedPerAcre = Number(item.investment_per_acre)
-    return {
-      ...item,
-      key,
-      status: fetched?.status || (savedTotal > 0 ? 'ready' : 'loading'),
-      perAcre: fetched?.perAcre || (savedPerAcre > 0 ? savedPerAcre : null),
-      total: fetched?.total || (savedTotal > 0 ? savedTotal : null),
-      year: fetched?.year || item.cost_reference_year || null,
-      sourceUrl: fetched?.sourceUrl || item.cost_source_url || null,
-    }
-  }), [transferredCropPlan, planCostReferences])
-  const completePlanBudget = planBudgetRows.length > 0 && planBudgetRows.every((item) => Number(item.total) > 0)
-  const calculatedPlanBudget = completePlanBudget ? planBudgetRows.reduce((sum, item) => sum + item.total, 0) : null
-
-  const loadSavedPlans = async () => {
-    setPlanLoadState('loading')
-    setPlanLoadError('')
-    try {
-      const preferredId = requestedRecommendationId || storedPlan.recommendationId
-      const [records, preferredRecord] = await Promise.all([
-        getCropRecommendationHistory(),
-        preferredId ? getCropRecommendation(preferredId).catch(() => null) : Promise.resolve(null),
-      ])
-      setPlanRecords(records)
-      const selected = preferredRecord || records.find((record) => record.id === preferredId) || records[0] || null
-      setSelectedRecommendation(selected)
-      setPlanLoadState(selected ? 'ready' : 'empty')
-    } catch (error) {
-      setPlanRecords([])
-      setSelectedRecommendation(null)
-      setPlanLoadState('error')
-      setPlanLoadError(error.response?.data?.detail || error.message || 'Saved crop plans could not be loaded. Check your connection and try again.')
-    }
-  }
-
-  const selectSavedPlan = async (recommendationId) => {
-    const record = planRecords.find((item) => item.id === recommendationId)
-    if (!record) return
-    setSelectedRecommendation(record)
-    try {
-      const updated = await updateProfile({ budgetPlan: { ...storedPlan, recommendationId: record.id } })
-      updateUserProfile(updated)
-    } catch {
-      // The selected record remains visible in this session; retry is available on a later save.
-    }
-  }
-
-  useEffect(() => { loadSavedPlans() }, [requestedRecommendationId])
-
-  useEffect(() => {
-    if (!selectedRecommendation) return
-    const details = selectedRecommendation.farm_details || {}
-    const finalPlan = Array.isArray(selectedRecommendation.final_plan) ? selectedRecommendation.final_plan : []
-    const firstCrop = finalPlan[0]?.crop_name || ''
-    setValue('farmArea', details.farm_area || '')
-    setValue('farmerBudget', selectedRecommendation.budget || '')
-    setValue('location', details.location || '')
-    setValue('cropName', firstCrop)
-  }, [selectedRecommendation, setValue])
-  const budgetMode = values.budgetMode || 'ai'
-  const acres = areaAcres(values.farmArea)
-  const farmerBudget = Number(values.farmerBudget) > 0 ? Number(values.farmerBudget) : null
-  const savedEstimateMatches = String(savedPlan.cropName || '').trim().toLocaleLowerCase() === String(values.cropName || '').trim().toLocaleLowerCase()
-    && String(savedPlan.farmArea || '').trim().toLocaleLowerCase() === String(values.farmArea || '').trim().toLocaleLowerCase()
-  const activeAIReference = cropEstimate || (savedEstimateMatches ? savedPlan.aiReference : null)
-  // A confirmed multi-crop plan is the most specific saved reference. Do not
-  // replace it with a single-crop lookup when the optimizer opens.
-  const aiBudget = calculatedPlanBudget || transferredPlanBudget || cropEstimate?.wholeFarmCost || (savedEstimateMatches ? Number(savedPlan.aiEstimatedBudget) : 0) || null
-  const selectedBudget = budgetMode === 'farmer' ? farmerBudget : aiBudget
-  const computedLaborCost = laborCostFor(values)
-  const laborPlan = useMemo(() => suggestedLaborPlan(acres, cropGuide?.category), [acres, cropGuide?.category])
-  const aiAllocation = useMemo(() => {
-    if (!aiBudget) return []
-    const names = ['Seeds', 'Fertilizer', 'Tractor / land preparation', 'Sowing / planting work', 'Labor', 'Irrigation', 'Pesticide', 'Harvest / threshing', 'Transport / farm work', 'Other costs']
-    const weights = budgetAllocationWeights(cropGuide?.category)
-    let remaining = Math.round(aiBudget)
-    return names.map((name, index) => {
-      const amount = index === names.length - 1 ? remaining : Math.round(aiBudget * weights[index] / 100)
-      remaining -= amount
-      return { name, amount, percent: weights[index] }
-    })
-  }, [aiBudget, cropGuide?.category])
-  const result = useMemo(() => estimateBudget({ ...values, laborCost: computedLaborCost, totalBudget: selectedBudget || 0 }), [values, computedLaborCost, selectedBudget])
-  const quoteRows = result.breakdown
-  const fullyQuoted = result.incompleteCategories.length === 0
-  const overBudget = fullyQuoted && result.remainingBudget !== null && result.remainingBudget < 0
-  const spendPercent = fullyQuoted && selectedBudget > 0 ? Math.min(100, Math.round(result.quotedSubtotal / selectedBudget * 100)) : null
-
-  useEffect(() => {
-    let active = true
-    const timer = window.setTimeout(() => {
-      const cropName = String(values.cropName || '').trim()
-      if (!cropName) {
-        setCropGuide(null)
-        setCropEstimate(null)
-        setCropEstimateState('idle')
-        return
-      }
-      getFarmerCropGuide(cropName === user?.currentCrop ? user?.currentCropId : null, cropName)
-        .then((guide) => { if (active) setCropGuide(guide) })
-        .catch(() => { if (active) setCropGuide(null) })
-    }, 250)
-    return () => { active = false; window.clearTimeout(timer) }
-  }, [values.cropName, user?.currentCrop, user?.currentCropId])
-
-  useEffect(() => {
-    let active = true
-    const cropName = String(values.cropName || '').trim()
-    const farmArea = String(values.farmArea || '').trim()
-    if (!cropName || !farmArea || !acres) {
-      setCropEstimate(null)
-      setCropEstimateState('missing')
-      setCropEstimateError('')
-      return undefined
-    }
-    setCropEstimate(null)
-    setCropEstimateState('loading')
-    setCropEstimateError('')
-    const timer = window.setTimeout(async () => {
-      try {
-        const reference = await getCropBudgetReference({ crop: cropName, farmArea, state: cropBudgetState(values.location, user) })
-        const perAcre = Number(reference.cost_per_acre)
-        const wholeFarmCost = Number(reference.total_reference_cost)
-        if (perAcre > 0 && wholeFarmCost > 0 && Number.isFinite(perAcre) && Number.isFinite(wholeFarmCost)) {
-          if (active) {
-            setCropEstimate({
-              cropName: reference.crop_name,
-              perAcre,
-              wholeFarmCost,
-              areaAcres: reference.farm_area_acres,
-              year: reference.reference_year,
-              geographicScope: reference.geographic_scope,
-              sourceUrl: reference.source_url,
-              basis: reference.basis,
-            })
-            setCropEstimateState('ready')
-          }
-        } else if (active) {
-          setCropEstimate(null)
-          setCropEstimateState('unavailable')
-        }
-      } catch (error) {
-        if (active) {
-          setCropEstimate(null)
-          setCropEstimateState('unavailable')
-          const detail = error.response?.data?.detail
-          setCropEstimateError(detail || (!error.response
-            ? 'Cannot reach the AgroTech API. Start the app with npm run dev from frontend web so it starts the API and website together.'
-            : 'The crop budget reference could not be loaded. Try again or use your entered budget and local quotes.'))
-        }
-      }
-    }, 450)
-    return () => { active = false; window.clearTimeout(timer) }
-  }, [values.cropName, values.farmArea, values.location, values.soilType, values.waterAvailability, values.season, user?.currentCrop, user?.district, user?.state, user?.soilType, user?.waterAvailability, user?.water, savedRecommendation])
-
-  const onSubmit = async (form) => {
-    setSavedMessage('')
-    setSaveError('')
-    const chosenBudget = form.budgetMode === 'farmer' ? Number(form.farmerBudget) : aiBudget
-    if (!Number.isFinite(chosenBudget) || chosenBudget <= 0) {
-      setSaveError(form.budgetMode === 'farmer' ? 'Enter a positive whole-farm budget.' : 'An AI cost reference is not available for this crop and farm area yet. Choose “Use my budget” or add the missing crop and area details.')
+  const recalculate = useCallback(async (draftsToUse, sharedToUse, stateVal, availOverride) => {
+    const payloadCrops = buildPayloadCrops(draftsToUse)
+    if (!payloadCrops.length) {
+      setCalculated(null)
       return
     }
+    setCalcLoading(true)
+    setCalcError('')
     try {
-      const laborCost = laborCostFor(form)
-      const calculated = estimateBudget({ ...form, laborCost, totalBudget: chosenBudget })
-      const savedAt = new Date().toISOString()
-      const budgetPlan = {
-        ...savedPlan,
-        ...form,
-        recommendationPlan: transferredCropPlan,
-        recommendationId: savedPlan.recommendationId || null,
-        recommendationFarmDetails: savedPlan.recommendationFarmDetails || savedRecommendation,
-        farmerSelectedCrops: savedPlan.farmerSelectedCrops || [],
-        aiAlternatives: savedPlan.aiAlternatives || [],
-        laborCost,
-        budgetMode: form.budgetMode,
-        farmerBudget: Number(form.farmerBudget) > 0 ? Number(form.farmerBudget) : null,
-        aiEstimatedBudget: aiBudget,
-        aiReference: activeAIReference,
-        totalBudget: chosenBudget,
-        farmArea: String(form.farmArea || '').trim(),
-        cropName: String(form.cropName || '').trim(),
-        location: String(form.location || '').trim(),
-        plannedTotal: savedPlan.plannedTotal ?? calculated.quotedSubtotal,
-        currentQuoteSubtotal: calculated.quotedSubtotal,
-        savedAt,
-      }
-      const revision = {
-        id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `budget-${Date.now()}`,
-        savedAt,
-        mode: form.budgetMode,
-        selectedBudget: chosenBudget,
-        quoteSubtotal: calculated.quotedSubtotal,
-        remainingBudget: calculated.remainingBudget,
-        laborCost: Number(laborCost) || 0,
-        costsEntered: calculated.breakdown.filter((item) => item.complete).map((item) => item.name),
-      }
-      const updatedProfile = await updateProfile({
-        totalBudget: chosenBudget,
-        farmArea: budgetPlan.farmArea || user?.farmArea || '',
-        budgetPlan,
-        budgetRevisions: [revision, ...(Array.isArray(user?.budgetRevisions) ? user.budgetRevisions : [])].slice(0, 30),
+      const cleanedShared = sharedToUse
+        .filter((s) => s.label.trim() && Number(s.amount) >= 0)
+        .map((s) => ({
+          id: s.id,
+          category: s.category || 'other_expenses',
+          label: s.label.trim(),
+          amount: Number(s.amount),
+          note: s.note || undefined,
+        }))
+      const rawAvail = availOverride !== undefined ? availOverride : availableBudget
+      const availNum = Number(rawAvail) > 0 ? Number(rawAvail) : undefined
+      const res = await calculateBudgetPlan(
+        {
+          crops: payloadCrops,
+          shared_expenses: cleanedShared,
+          state_country: isDailyUse ? undefined : (stateVal || undefined),
+          ...(availNum ? { available_budget: availNum } : {}),
+        },
+        appMode
+      )
+      setCalculated(res)
+    } catch (err) {
+      setCalcError(err?.response?.data?.detail || 'Could not compute budget calculation.')
+    } finally {
+      setCalcLoading(false)
+    }
+  }, [appMode, availableBudget, isDailyUse])
+
+  // Initial hydration from farm profile, confirmed recommendation, and saved budget history (My Farm mode only)
+  useEffect(() => {
+    let active = true
+    getBudgetCategories()
+      .then((res) => {
+        if (active && Array.isArray(res?.categories)) setCategories(res.categories)
       })
-      updateUserProfile(updatedProfile)
-      setSavedMessage(`${form.budgetMode === 'ai' ? 'AI recommended' : 'Your'} budget of ${rupees(chosenBudget)} is now set as your active farm budget. Both options and the cost plan are saved.`)
-    } catch (error) {
-      setSaveError(error.response?.data?.detail || error.message || 'Could not save your budget. Please try again.')
+      .catch(() => {})
+    getCropNames()
+      .then((items) => {
+        if (active && Array.isArray(items)) setCatalogNames(items)
+      })
+      .catch(() => {})
+
+    if (isDailyUse) {
+      // Never load private farm financial records automatically in Daily Use mode
+      setBudgetDashboard(null)
+      setFarmDashboard(null)
+      setPlanRecords([])
+      setRevisions([])
+      return () => { active = false }
+    }
+
+    const hasToken = Boolean(typeof window !== 'undefined' && localStorage.getItem('agrotech_token'))
+    if (!user && !hasToken) return undefined
+
+    Promise.all([
+      getFarmDashboardSummary().catch(() => null),
+      getCropRecommendationHistory().catch(() => []),
+      getBudgetHistory(appMode).catch(() => null),
+      getBudgetDashboard(appMode).catch(() => null),
+      requestedRecommendationId ? getCropRecommendation(requestedRecommendationId).catch(() => null) : Promise.resolve(null),
+    ]).then(([summary, recs, budgetHist, dashData, explicitRec]) => {
+      if (!active) return
+      if (summary) setFarmDashboard(summary)
+      if (dashData) setBudgetDashboard(dashData)
+      const allRecs = Array.isArray(recs) ? recs : []
+      setPlanRecords(allRecs)
+      const revList = Array.isArray(budgetHist?.revisions) ? budgetHist.revisions : []
+      setRevisions(revList)
+      if (revList.length >= 2) {
+        setCompareRevB(revList[0].id)
+        setCompareRevA(revList[1].id)
+      }
+
+      const targetRec = explicitRec || allRecs.find((r) => r.id === requestedRecommendationId) || null
+      if (targetRec && Array.isArray(targetRec.final_plan || targetRec.finalPlan) && (targetRec.final_plan || targetRec.finalPlan).length) {
+        setSelectedRecommendationId(targetRec.id)
+        const planItems = (targetRec.final_plan || targetRec.finalPlan).map((p) =>
+          emptyCropEntry(p.crop_name, p.acres, p.plot_id || '', p.allocation_id || '')
+        )
+        setCropDrafts(planItems)
+        if (targetRec.budget > 0) setAvailableBudget(String(targetRec.budget))
+        recalculate(planItems, [], summary?.location?.state || user?.state, targetRec.budget > 0 ? targetRec.budget : undefined)
+      } else if (budgetHist?.activePlan?.cropsInput?.length) {
+        const savedInputs = budgetHist.activePlan.cropsInput.map((c) => ({
+          ...emptyCropEntry(c.crop_name, c.acres, c.plot_id || '', c.allocation_id || ''),
+          review_required: Boolean(c.review_required),
+          review_note: c.review_note || '',
+          expense_input_mode: c.expense_input_mode || 'total',
+          use_historical_reference: c.use_historical_reference ?? true,
+          expenses: c.expenses || {},
+          expected_yield_per_acre: c.expected_yield_per_acre ?? '',
+          expected_price_per_quintal: c.expected_price_per_quintal ?? '',
+          verified_market_price_per_quintal: c.verified_market_price_per_quintal ?? '',
+          verified_price_source_note: c.verified_price_source_note || '',
+          actual_expenses: c.actual_expenses || [],
+        }))
+        setCropDrafts(savedInputs)
+        const sh = Array.isArray(budgetHist.activePlan.sharedExpenses) ? budgetHist.activePlan.sharedExpenses : []
+        setSharedExpenses(sh)
+        if (budgetHist.activePlan.availableBudget) setAvailableBudget(String(budgetHist.activePlan.availableBudget))
+        recalculate(savedInputs, sh, summary?.location?.state || user?.state, budgetHist.activePlan.availableBudget)
+      } else if (allRecs[0] && Array.isArray(allRecs[0].final_plan || allRecs[0].finalPlan) && (allRecs[0].final_plan || allRecs[0].finalPlan).length) {
+        setSelectedRecommendationId(allRecs[0].id)
+        const planItems = (allRecs[0].final_plan || allRecs[0].finalPlan).map((p) =>
+          emptyCropEntry(p.crop_name, p.acres, p.plot_id || '', p.allocation_id || '')
+        )
+        setCropDrafts(planItems)
+        if (allRecs[0].budget > 0) setAvailableBudget(String(allRecs[0].budget))
+        recalculate(planItems, [], summary?.location?.state || user?.state, allRecs[0].budget > 0 ? allRecs[0].budget : undefined)
+      } else if (Array.isArray(summary?.allocations) && summary.allocations.length) {
+        const allocItems = summary.allocations
+          .filter((a) => ['active', 'planned'].includes(String(a.cropStatus || '').toLowerCase()))
+          .map((a) => emptyCropEntry(a.cropName, a.allocatedAcres, a.plotId || '', a.id))
+        const initial = allocItems.length ? allocItems : [emptyCropEntry(user?.currentCrop || 'Soybean', summary?.remainingAcres || 2)]
+        setCropDrafts(initial)
+        recalculate(initial, [], summary?.location?.state || user?.state)
+      } else {
+        const initial = [emptyCropEntry(user?.currentCrop || 'Soybean', summary?.remainingAcres || 2)]
+        setCropDrafts(initial)
+        recalculate(initial, [], summary?.location?.state || user?.state)
+      }
+    })
+
+    return () => { active = false }
+  }, [user, requestedRecommendationId, recalculate, isDailyUse, appMode])
+
+  const loadAllActiveAllocations = () => {
+    const activeAllocs = (farmDashboard?.allocations || []).filter((a) =>
+      ['active', 'planned'].includes(String(a.cropStatus || '').toLowerCase())
+    )
+    if (!activeAllocs.length) {
+      showToast('No active or planned crop allocations found in your Farm Profile.', 'error')
+      return
+    }
+    const next = activeAllocs.map((a) =>
+      emptyCropEntry(a.cropName, a.allocatedAcres, a.plotId || '', a.id)
+    )
+    setCropDrafts(next)
+    setBudgetConfirmed(false)
+    recalculate(next, sharedExpenses, farmDashboard?.location?.state || user?.state)
+    showToast(`Loaded ${next.length} crop allocation(s) into the budget workspace.`, 'success')
+  }
+
+  const loadRecommendationIntoBudget = (recId) => {
+    setSelectedRecommendationId(recId)
+    const rec = planRecords.find((r) => r.id === recId)
+    if (!rec) return
+    const items = (rec.final_plan || rec.finalPlan || []).map((p) =>
+      emptyCropEntry(p.crop_name, p.acres, p.plot_id || '')
+    )
+    if (items.length) {
+      setCropDrafts(items)
+      setBudgetConfirmed(false)
+      if (rec.budget > 0) setAvailableBudget(String(rec.budget))
+      recalculate(items, sharedExpenses, farmDashboard?.location?.state || user?.state)
     }
   }
 
-  const loadNearbyPrices = async () => {
-    setMarketLoading(true)
-    setMarketError('')
-    const { district, state } = locationParts(values.location, user)
+  const updateCropDraft = (idx, patch) => {
+    setBudgetConfirmed(false)
+    setCropDrafts((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)))
+  }
+
+  const updateExpenseCategory = (idx, catKey, rawVal) => {
+    setBudgetConfirmed(false)
+    setCropDrafts((prev) =>
+      prev.map((item, i) =>
+        i === idx ? { ...item, expenses: { ...item.expenses, [catKey]: rawVal } } : item
+      )
+    )
+  }
+
+  const handleAddCrop = () => {
+    const cname = newCropName.trim()
+    const ac = Number(newCropAcres)
+    if (!cname || !Number.isFinite(ac) || ac <= 0) {
+      showToast('Enter a valid crop name and positive acreage (> 0).', 'error')
+      return
+    }
+    setBudgetConfirmed(false)
+    const next = [...cropDrafts, emptyCropEntry(cname, ac, newCropPlotId)]
+    setCropDrafts(next)
+    setNewCropName('')
+    setNewCropAcres('1')
+    setNewCropPlotId('')
+    recalculate(next, sharedExpenses, farmDashboard?.location?.state || user?.state)
+  }
+
+  const handleRemoveCrop = (idx) => {
+    if (cropDrafts.length <= 1) {
+      showToast('Keep at least one crop in the budget plan.', 'error')
+      return
+    }
+    setBudgetConfirmed(false)
+    const next = cropDrafts.filter((_, i) => i !== idx)
+    setCropDrafts(next)
+    recalculate(next, sharedExpenses, farmDashboard?.location?.state || user?.state)
+  }
+
+  const handleAddSharedExpense = () => {
+    const amt = Number(sharedDraft.amount)
+    if (!sharedDraft.label.trim() || !Number.isFinite(amt) || amt <= 0) {
+      showToast('Enter a label and positive amount for the shared farm expense.', 'error')
+      return
+    }
+    setBudgetConfirmed(false)
+    const next = [
+      ...sharedExpenses,
+      { id: `sh_${Date.now()}`, category: sharedDraft.category, label: sharedDraft.label.trim(), amount: amt },
+    ]
+    setSharedExpenses(next)
+    setSharedDraft({ label: '', category: 'other_expenses', amount: '' })
+    recalculate(cropDrafts, next, farmDashboard?.location?.state || user?.state)
+  }
+
+  const handleLoadMandiPrice = async (idx) => {
+    const item = cropDrafts[idx]
+    if (!item?.crop_name?.trim()) return
+    setMarketLoadingIndex(idx)
     try {
-      const reference = await getBudgetPriceReference({ crop: values.cropName || user?.currentCrop, district, state })
-      setMarketData(reference)
-      if (!reference.configured || !reference.records?.length) setMarketError(reference.message)
-    } catch (error) {
-      setMarketData(null)
-      setMarketError(error.response?.data?.detail || 'Nearby official crop prices could not be loaded. Try again later.')
+      const res = await getBudgetPriceReference({
+        crop: item.crop_name.trim(),
+        district: farmDashboard?.location?.district || user?.district,
+        state: farmDashboard?.location?.state || user?.state,
+      })
+      setMarketInfoByCrop((prev) => ({ ...prev, [item.crop_name]: res }))
+      const topRec = res?.records?.[0]
+      if (topRec?.modal_price > 0) {
+        const next = cropDrafts.map((c, i) =>
+          i === idx
+            ? {
+                ...c,
+                verified_market_price_per_quintal: String(topRec.modal_price),
+                verified_price_source_note: `AGMARKNET (${topRec.market || 'Mandi'}, ${topRec.arrival_date || 'latest'})`,
+              }
+            : c
+        )
+        setCropDrafts(next)
+        recalculate(next, sharedExpenses, farmDashboard?.location?.state || user?.state)
+        showToast(`Loaded verified mandi price ₹${topRec.modal_price}/quintal for ${item.crop_name}.`, 'success')
+      } else {
+        showToast(res?.message || 'No live mandi record available; enter your expected price manually if known.', 'error')
+      }
+    } catch {
+      showToast('Official mandi prices could not be loaded.', 'error')
     } finally {
-      setMarketLoading(false)
+      setMarketLoadingIndex(null)
     }
   }
+
+  const handleSaveConfirmedBudget = async () => {
+    const payloadCrops = buildPayloadCrops(cropDrafts)
+    if (!payloadCrops.length) {
+      showToast('Add at least one crop with positive acreage before saving.', 'error')
+      return
+    }
+    if (!budgetConfirmed) {
+      showToast('Please tick the explicit confirmation checkbox before saving your financial plan.', 'error')
+      return
+    }
+    setSavingBudget(true)
+    try {
+      const cleanedShared = sharedExpenses
+        .filter((s) => s.label?.trim() && Number(s.amount) >= 0)
+        .map((s) => ({
+          id: s.id,
+          category: s.category || 'other_expenses',
+          label: s.label.trim(),
+          amount: Number(s.amount),
+        }))
+      const res = await saveConfirmedBudgetPlan({
+        confirmed: true,
+        crops: payloadCrops,
+        shared_expenses: cleanedShared,
+        state_country: farmDashboard?.location?.state || user?.state || undefined,
+        available_budget: Number(availableBudget) > 0 ? Number(availableBudget) : null,
+        recommendation_id: selectedRecommendationId || null,
+        revision_note: revisionNote.trim() || 'Confirmed crop-wise budget plan',
+      }, appMode)
+      setRevisions(res.revisions || [])
+      if (res.revisions?.length >= 2) {
+        setCompareRevB(res.revisions[0].id)
+        setCompareRevA(res.revisions[1].id)
+      }
+      if (res.activePlan?.calculated) setCalculated(res.activePlan.calculated)
+      const dash = await getBudgetDashboard(appMode).catch(() => null)
+      if (dash) setBudgetDashboard(dash)
+      if (user) {
+        updateUserProfile({
+          ...user,
+          budgetPlan: res.activePlan,
+          budgetRevisions: res.revisions,
+        })
+      }
+      setRevisionNote('')
+      showToast(`Budget plan v${res.revision?.version || ''} confirmed and saved!`, 'success')
+    } catch (err) {
+      const detail = err?.response?.data?.detail
+      const msg = typeof detail === 'object' ? detail?.message : detail
+      showToast(msg || 'Could not save budget plan.', 'error')
+    } finally {
+      setSavingBudget(false)
+    }
+  }
+
+  const handleAddActualExpense = async (e) => {
+    e.preventDefault()
+    if (isDailyUse) {
+      showToast('Switch to My Farm mode to record private actual farm expenses.', 'error')
+      return
+    }
+    if (!actualConfirmed) {
+      showToast('Confirm before recording an actual expense entry.', 'error')
+      return
+    }
+    const amt = Number(actualDraft.amount)
+    const selectedCropDraft =
+      cropDrafts.find((c) => c.allocation_id && c.allocation_id === actualDraft.allocation_id) ||
+      cropDrafts.find((c) => c.crop_name === actualDraft.crop_name) ||
+      cropDrafts[0]
+    const targetCrop = selectedCropDraft?.crop_name || actualDraft.crop_name
+    if (!targetCrop || !Number.isFinite(amt) || amt <= 0) {
+      showToast('Select a saved crop and enter a positive amount (> 0).', 'error')
+      return
+    }
+    const qtyVal = actualDraft.quantity !== '' ? Number(actualDraft.quantity) : undefined
+    if (qtyVal !== undefined && (!Number.isFinite(qtyVal) || qtyVal <= 0)) {
+      showToast('Quantity must be greater than 0 when provided.', 'error')
+      return
+    }
+    setSavingActual(true)
+    try {
+      const res = await addActualExpenseRecord({
+        confirmed: true,
+        allocation_id: selectedCropDraft?.allocation_id || undefined,
+        crop_name: targetCrop,
+        category: actualDraft.category,
+        amount: amt,
+        quantity: qtyVal,
+        unit: actualDraft.unit.trim() || undefined,
+        vendor: actualDraft.vendor.trim() || undefined,
+        notes: actualDraft.notes.trim() || undefined,
+        description: actualDraft.notes.trim() || undefined,
+        paid_at: actualDraft.paid_at || undefined,
+      }, appMode)
+      setRevisions(res.revisions || [])
+      if (res.activePlan?.calculated) setCalculated(res.activePlan.calculated)
+      if (res.activePlan?.cropsInput) {
+        setCropDrafts((prev) =>
+          prev.map((item) => {
+            const match = res.activePlan.cropsInput.find(
+              (c) => c.crop_name?.toLowerCase() === item.crop_name?.toLowerCase()
+            )
+            return match ? { ...item, actual_expenses: match.actual_expenses || [] } : item
+          })
+        )
+      }
+      const dash = await getBudgetDashboard(appMode).catch(() => null)
+      if (dash) setBudgetDashboard(dash)
+      setActualDraft((prev) => ({
+        ...prev,
+        amount: '',
+        quantity: '',
+        unit: '',
+        vendor: '',
+        notes: '',
+      }))
+      setActualConfirmed(false)
+      showToast('Actual expense recorded & budget revision updated.', 'success')
+    } catch (err) {
+      const detail = err?.response?.data?.detail
+      const msg = typeof detail === 'object' ? detail?.message : detail
+      showToast(msg || 'Could not record actual expense (save your budget plan first).', 'error')
+    } finally {
+      setSavingActual(false)
+    }
+  }
+
+  const handleCompareRevisions = async () => {
+    if (!compareRevA || !compareRevB) return
+    try {
+      const res = await compareBudgetRevisions(compareRevA, compareRevB, appMode)
+      setRevisionCompare(res)
+    } catch (err) {
+      showToast(err?.response?.data?.detail || 'Need two saved revisions to compare.', 'error')
+    }
+  }
+
+  const loadRevisionIntoEditor = (rev) => {
+    if (!Array.isArray(rev?.crops_input) || !rev.crops_input.length) return
+    const next = rev.crops_input.map((c) => ({
+      ...emptyCropEntry(c.crop_name, c.acres, c.plot_id || ''),
+      expense_input_mode: c.expense_input_mode || 'total',
+      use_historical_reference: c.use_historical_reference ?? true,
+      expenses: c.expenses || {},
+      expected_yield_per_acre: c.expected_yield_per_acre ?? '',
+      expected_price_per_quintal: c.expected_price_per_quintal ?? '',
+      verified_market_price_per_quintal: c.verified_market_price_per_quintal ?? '',
+      verified_price_source_note: c.verified_price_source_note || '',
+      actual_expenses: c.actual_expenses || [],
+    }))
+    setCropDrafts(next)
+    setSharedExpenses(rev.shared_expenses || [])
+    if (rev.availableBudget) setAvailableBudget(String(rev.availableBudget))
+    setBudgetConfirmed(false)
+    recalculate(next, rev.shared_expenses || [], farmDashboard?.location?.state || user?.state)
+    showToast(`Loaded budget revision v${rev.version} into the editor.`, 'success')
+  }
+
+  const plots = Array.isArray(farmDashboard?.plots) ? farmDashboard.plots : []
+  const availableBudgetNum = Number(availableBudget) > 0 ? Number(availableBudget) : null
 
   return (
-    <div>
-      <SectionHeader eyebrow="AI Budget Optimizer" title="Plan costs for your whole farm" description="Your saved crop, farm area, and location are filled in automatically. Compare the AI crop-cost reference with your own total budget, then add only the local quotes you know." />
+    <div className="space-y-6">
+      <SectionHeader
+        eyebrow="Session 5 · Budget Optimizer & Expense Variance"
+        title="AI Budget Optimizer & Actual Expense Intelligence"
+        description="Plan 13-category crop budgets from farm allocations, record verified actual payments, monitor remaining budget & category variance, and track revisions without fabricated costs or profits."
+      />
 
-      {planLoadState === 'loading' && <GlassCard className="mb-5 p-5 text-sm text-ink-soft">Loading your confirmed crop plan…</GlassCard>}
-      {planLoadState === 'empty' && <GlassCard className="mb-5 border border-wheat/30 bg-wheat/10 p-5"><p className="font-semibold text-ink">No confirmed crop plan found. Please complete Crop Recommendation first.</p></GlassCard>}
-      {planLoadState === 'error' && <GlassCard className="mb-5 border border-danger/20 bg-danger/5 p-5"><p className="font-semibold text-danger">{planLoadError}</p><button type="button" onClick={loadSavedPlans} className="mt-3 rounded-lg border border-danger/25 bg-white px-3 py-2 text-xs font-semibold text-danger">Retry saved-plan loading</button></GlassCard>}
-
-      {planLoadState === 'ready' && planRecords.length > 1 && <GlassCard className="mb-5 p-4"><label className={label}>Confirmed crop plan to use</label><select value={selectedRecommendation?.id || ''} onChange={(event) => selectSavedPlan(event.target.value)} className={field}>{planRecords.map((record) => <option key={record.id} value={record.id}>{record.final_plan?.map((item) => item.crop_name).join(', ') || 'Saved crop plan'} · {new Date(record.createdAt).toLocaleDateString()}</option>)}</select><p className="mt-2 text-xs text-ink-soft">Only the crops in the selected confirmed plan are included in this budget.</p></GlassCard>}
-
-      {planLoadState === 'ready' && transferredCropPlan.length > 0 && <GlassCard className="mb-5 border border-emerald/20 bg-emerald/5 p-5">
-        <p className="text-xs font-bold uppercase tracking-wide text-agri">Transferred crop plan</p>
-        <p className="mt-1 text-sm text-ink-soft">This confirmed plan came from AI Crop Recommendation. It stays linked here after navigation and refresh.</p>
-        <div className="mt-3 overflow-x-auto rounded-xl border border-emerald/15 bg-white/80"><table className="min-w-full text-left text-sm"><thead className="border-b border-emerald/15 text-xs uppercase tracking-wide text-ink-soft"><tr><th className="px-3 py-2.5">Selected crop</th><th className="px-3 py-2.5">Land</th><th className="px-3 py-2.5">Cost / acre</th><th className="px-3 py-2.5">Crop budget</th><th className="px-3 py-2.5"></th></tr></thead><tbody>{planBudgetRows.map((item) => <tr key={item.key} className="border-b border-[var(--app-border)] last:border-0"><td className="px-3 py-3 font-semibold text-ink">{item.crop_name}</td><td className="px-3 py-3 text-ink-soft">{item.acres} acres</td><td className="px-3 py-3 text-ink-soft">{item.perAcre ? rupees(item.perAcre) : planCostsLoading ? 'Calculating…' : 'Insufficient data'}</td><td className="px-3 py-3 font-semibold text-agri">{item.total ? rupees(item.total) : planCostsLoading ? 'Calculating…' : 'Insufficient data'}</td><td className="px-3 py-3 text-right"><button type="button" onClick={() => setExpandedCrop(expandedCrop === item.key ? null : item.key)} className="text-xs font-semibold text-agri underline">{expandedCrop === item.key ? 'Hide details' : 'Details'}</button></td>{expandedCrop === item.key && <td colSpan="5" className="bg-emerald/5 px-3 pb-3 text-xs"><p className="leading-relaxed text-ink-soft">{item.expense_breakdown?.note || 'No verified itemised expense breakdown is available for this crop reference.'}</p>{item.sourceUrl && <a href={item.sourceUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 font-semibold text-agri underline">Historical cost source ({item.year || 'reference year'}) <ExternalLink className="h-3 w-3" /></a>}</td>}</tr>)}</tbody></table></div>
-        <div className="mt-3 grid gap-2 text-sm sm:grid-cols-3"><p className="rounded-lg bg-white/80 p-3 font-bold text-agri">Total selected-crop budget: {calculatedPlanBudget != null ? rupees(calculatedPlanBudget) : planCostsLoading ? 'Calculating…' : 'Insufficient data'}</p><p className="rounded-lg bg-white/80 p-3 font-bold text-ink">Available budget: {savedPlan.totalBudget != null ? rupees(savedPlan.totalBudget) : '—'}</p><p className={`rounded-lg p-3 font-bold ${calculatedPlanBudget != null && savedPlan.totalBudget != null && Number(savedPlan.totalBudget) - calculatedPlanBudget < 0 ? 'bg-danger/10 text-danger' : 'bg-emerald/10 text-agri'}`}>{calculatedPlanBudget != null && savedPlan.totalBudget != null ? Number(savedPlan.totalBudget) - calculatedPlanBudget >= 0 ? `Remaining: ${rupees(Number(savedPlan.totalBudget) - calculatedPlanBudget)}` : `Shortfall: ${rupees(calculatedPlanBudget - Number(savedPlan.totalBudget))}` : 'Remaining: calculate after all crop references load'}</p></div>
-      </GlassCard>}
-
-      <form onSubmit={handleSubmit(onSubmit)}>
-        <GlassCard className="p-5 sm:p-6">
-          {planLoadState === 'ready' && transferredCropPlan.length > 0 ? <>
-            <input type="hidden" {...register('cropName')} />
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <div className="sm:col-span-2"><p className={label}>Confirmed selected crops and allocated land</p><div className="min-h-[52px] rounded-xl border border-[var(--app-border)] bg-white p-2.5"><div className="flex flex-wrap gap-2">{transferredCropPlan.map((item) => <span key={item.crop_id || item.crop_name} className="rounded-lg bg-emerald/10 px-3 py-1.5 text-sm font-semibold text-agri">{item.crop_name} <span className="font-normal text-ink-soft">· {item.acres} acres</span></span>)}</div></div></div>
-              <div><p className={label}>Available farm budget</p><div className={`${field} flex items-center font-semibold`}>{savedPlan.totalBudget != null ? rupees(savedPlan.totalBudget) : 'Not entered'}</div></div>
+      {isDailyUse && (
+        <GlassCard className="border border-amber-500/35 bg-amber-500/10 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-ink">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 text-amber-600 shrink-0" />
+              <span>
+                <strong>Daily Use mode active:</strong> Private farm budgets, recorded actual expenses, and saved revisions stay locked in My Farm mode. You can still run stand-alone what-if calculations below.
+              </span>
             </div>
-          </> : <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"><div><label className={label}>Selected crop</label><input className={field} placeholder="Saved crop from AI Crop Recommendation" {...register('cropName')} /></div></div>}
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div><label className={label}>Farm area</label><input className={field} placeholder="e.g. 6.4 acres" {...register('farmArea')} /></div>
-            <div><label className={label}>Farm location</label><input className={field} placeholder="Village, district, state" {...register('location')} /></div>
-          </div>
-          <div className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-2">
-            <label className={`cursor-pointer rounded-2xl border p-4 ${budgetMode === 'ai' ? 'border-emerald bg-emerald/5 ring-1 ring-emerald/25' : 'border-[var(--app-border)] bg-white'}`}>
-              <span className="flex items-start gap-3"><input type="radio" value="ai" className="mt-1 accent-emerald" {...register('budgetMode')} /><span><strong className="block text-sm text-ink">Use AI-recommended budget</strong><span className="mt-1 block text-xs leading-relaxed text-ink-soft">Uses published cultivation-cost references and the selected crop plan where available.</span></span></span>
-              <span className="mt-3 block text-xl font-extrabold text-agri">{aiBudget ? rupees(aiBudget) : cropEstimateState === 'loading' ? 'Calculating…' : 'Not available yet'}</span>
-              {activeAIReference && <span className="mt-1 block text-[11px] leading-relaxed text-ink-soft">{activeAIReference.cropName && activeAIReference.cropName !== values.cropName ? `Reference crop: ${activeAIReference.cropName}. ` : ''}{rupees(activeAIReference.perAcre)} per acre × {Number(activeAIReference.areaAcres || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} acres = {rupees(activeAIReference.wholeFarmCost)} for your whole farm. {activeAIReference.geographicScope || 'State-level'} · {activeAIReference.year || 'historical reference'}.</span>}
-              {activeAIReference?.sourceUrl && <a onClick={(event) => event.stopPropagation()} href={activeAIReference.sourceUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-agri underline">Cost reference <ExternalLink className="h-3 w-3" /></a>}
-            </label>
-            <label className={`cursor-pointer rounded-2xl border p-4 ${budgetMode === 'farmer' ? 'border-emerald bg-emerald/5 ring-1 ring-emerald/25' : 'border-[var(--app-border)] bg-white'}`}>
-              <span className="flex items-start gap-3"><input type="radio" value="farmer" className="mt-1 accent-emerald" {...register('budgetMode')} /><span><strong className="block text-sm text-ink">Calculate my budget</strong><span className="mt-1 block text-xs leading-relaxed text-ink-soft">Review the transferred crop plan and enter the total amount you can spend across the farm.</span></span></span>
-              <span className="mt-3 block"><span className={label}>Your whole-farm budget (₹)</span><input type="number" min="1" step="1" inputMode="numeric" className={field} placeholder="Enter your total amount" {...register('farmerBudget')} /></span>
-            </label>
-          </div>
-          {budgetMode === 'ai' && aiBudget && !isTransferredPlanBudget && <section aria-label="AI budget allocation" className="mt-4 rounded-2xl border border-emerald/20 bg-emerald/5 p-4">
-            <div className="flex flex-wrap items-start justify-between gap-2"><div><h2 className="font-display text-sm font-bold text-ink">AI recommended budget breakdown</h2><p className="mt-1 text-xs text-ink-soft">Planning split for {values.cropName || 'this crop'} · whole farm</p></div><strong className="text-sm text-agri">Total {rupees(aiBudget)}</strong></div>
-            <div className="mt-3 grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2">
-              {aiAllocation.map((item) => <div key={item.name} className="flex items-center justify-between gap-3 border-b border-emerald/10 py-1.5 text-xs"><span className="text-ink-soft">{item.name}</span><span className="shrink-0 font-semibold text-ink">{rupees(item.amount)} <span className="font-normal text-ink-soft">({item.percent}%)</span></span></div>)}
-            </div>
-            <div className="mt-3 flex justify-between border-t border-emerald/20 pt-2 text-xs font-bold text-ink"><span>AI allocation subtotal</span><span>{rupees(aiBudget)} · 100%</span></div>
-            <p className="mt-3 text-[11px] leading-relaxed text-ink-soft">The published reference provides a whole-farm total, not an itemized quote. These category amounts are indicative planning allocations, not supplier prices. Enter current local quotes below to replace the estimates.</p>
-            <div className="mt-4 rounded-xl border border-white/80 bg-white p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="text-xs font-bold text-ink">Labor planning</h3><p className="mt-0.5 text-[11px] text-ink-soft">Suggested starting crew: {laborPlan ? `${laborPlan.workers} workers for ${laborPlan.days} work days` : 'enter farm area for a suggestion'}.</p></div>{laborPlan && <button type="button" onClick={() => { setValue('laborWorkerCount', laborPlan.workers, { shouldDirty: true }); setValue('laborDays', laborPlan.days, { shouldDirty: true }); setValue('laborPayMode', 'daily', { shouldDirty: true }) }} className="rounded-lg border border-emerald/20 px-2.5 py-1.5 text-[11px] font-semibold text-agri hover:bg-emerald/5">Use suggestion</button>}</div>
-              <p className="mt-1 text-[10px] text-ink-soft">Crew size and days are adjustable planning estimates based on farm area and broad crop type; actual labor varies by mechanization and field conditions.</p>
-              <div className="mb-2 mt-3 grid grid-cols-2 gap-2">
-                <label className={`cursor-pointer rounded-lg border px-2.5 py-2 text-xs font-semibold ${values.laborPayMode === 'daily' ? 'border-emerald bg-emerald/5 text-agri' : 'border-[var(--app-border)] text-ink-soft'}`}><input type="radio" value="daily" className="mr-1.5 accent-emerald" {...register('laborPayMode')} />By day</label>
-                <label className={`cursor-pointer rounded-lg border px-2.5 py-2 text-xs font-semibold ${values.laborPayMode === 'monthly' ? 'border-emerald bg-emerald/5 text-agri' : 'border-[var(--app-border)] text-ink-soft'}`}><input type="radio" value="monthly" className="mr-1.5 accent-emerald" {...register('laborPayMode')} />By month (30 days)</label>
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3"><div><label className="mb-1 block text-[10px] text-ink-soft">Daily charge per worker (₹)</label><input type="number" min="0" step="1" inputMode="numeric" className={field} placeholder="Enter local daily wage" {...register('laborDailyRate')} /></div><div><label className="mb-1 block text-[10px] text-ink-soft">Workers</label><input type="number" min="1" step="1" className={field} placeholder={laborPlan ? String(laborPlan.workers) : 'e.g. 4'} {...register('laborWorkerCount')} /></div><div>{values.laborPayMode === 'monthly' ? <><label className="mb-1 block text-[10px] text-ink-soft">Months they will work</label><input type="number" min="0.5" step="0.5" className={field} placeholder="e.g. 2" {...register('laborMonths')} /></> : <><label className="mb-1 block text-[10px] text-ink-soft">Work days</label><input type="number" min="1" step="1" className={field} placeholder={laborPlan ? String(laborPlan.days) : 'e.g. 18'} {...register('laborDays')} /></>}</div></div>
-              {Number(computedLaborCost) > 0 && <p className="mt-2 rounded-lg bg-emerald/10 px-3 py-2 text-xs font-bold text-agri">Labor estimate: {rupees(computedLaborCost)} = {values.laborWorkerCount || 0} workers × {values.laborPayMode === 'monthly' ? `${values.laborMonths || 0} months × 30 days` : `${values.laborDays || 0} days`} × {rupees(values.laborDailyRate)} per day</p>}
-              <a href="https://www.labourbureau.gov.in/rural-wages" target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-agri underline">Official state rural-wage reference <ExternalLink className="h-3 w-3" /></a>
-            </div>
-          </section>}
-          {budgetMode === 'ai' && isTransferredPlanBudget && <p className="mt-4 rounded-2xl border border-emerald/20 bg-emerald/5 p-4 text-xs leading-relaxed text-ink-soft">Your AI-recommended budget is the saved total for the selected multi-crop plan: <strong className="text-agri">{rupees(transferredPlanBudget)}</strong>. Open each crop above for its verified whole-crop reference. An itemised category split is marked unavailable until verified local quotes are entered, so the app does not fabricate seed, fertilizer, pesticide, or labour amounts.</p>}
-          {!aiBudget && cropEstimateState === 'unavailable' && <p role="alert" className="mt-3 rounded-xl bg-[var(--app-bg)] p-3 text-xs leading-relaxed text-ink-soft">{cropEstimateError || 'No published cultivation-cost reference is available for this crop. Use your own budget and the local quote calculator below; the system will not fabricate a rupee estimate.'}</p>}
-          <p className="mt-3 text-xs text-ink-soft">Both totals remain visible. Where an official crop benchmark exists, the AI amount uses Maharashtra’s published 2018–19 all-classes cultivation cost per acre multiplied by your farm area. It is a historical planning figure, not a current local quote. Ollama is not used to invent prices.</p>
-        </GlassCard>
-
-        <GlassCard className="mt-5 p-5 sm:p-6">
-          <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-display text-base font-bold text-ink">Add the local costs you know</h2><p className="mt-1 text-xs leading-relaxed text-ink-soft">Enter only the current local quotes you know. You can add the remaining information whenever it is available.</p></div><button type="button" onClick={() => setShowLocalCosts((open) => !open)} className="rounded-xl border border-emerald/30 bg-emerald/5 px-4 py-2.5 text-sm font-semibold text-agri hover:bg-emerald/10">{showLocalCosts ? 'Hide local cost fields' : 'Add local costs'}</button></div>
-          {showLocalCosts && <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {[
-              ['seedCost', 'Seeds total (₹)', 'Current whole-farm quote'],
-              ['fertilizerCost', 'Fertilizer total (₹)', 'Current whole-farm quote'],
-              ['tractorCost', 'Tractor / land preparation (₹)', 'Ploughing, harrowing, rotavator'],
-              ['sowingCost', 'Sowing / planting work (₹)', 'Seed drill, transplanting, planting'],
-              ['irrigationCost', 'Irrigation total (₹)', 'Current whole-farm quote'],
-              ['pesticideCost', 'Pesticide total (₹)', 'Current whole-farm quote'],
-              ['harvestingCost', 'Harvest / threshing (₹)', 'Harvesting, picking, threshing'],
-              ['transportCost', 'Transport / farm work (₹)', 'Field-to-market or other work'],
-              ['otherCost', 'Other costs (₹)', 'Unlisted whole-farm costs'],
-            ].map(([name, title, placeholder]) => <div key={name}><label className={label}>{title}</label><input type="number" min="0" step="1" inputMode="numeric" className={field} placeholder={placeholder} {...register(name)} /></div>)}
-            {budgetMode !== 'ai' && <div className="rounded-xl border border-[var(--app-border)] bg-white p-3">
-              <p className={label}>Labor cost calculator (optional)</p>
-              <div className="mb-3 grid grid-cols-2 gap-2">
-                <label className={`cursor-pointer rounded-lg border px-2.5 py-2 text-xs font-semibold ${values.laborPayMode === 'daily' ? 'border-emerald bg-emerald/5 text-agri' : 'border-[var(--app-border)] text-ink-soft'}`}><input type="radio" value="daily" className="mr-1.5 accent-emerald" {...register('laborPayMode')} />By day</label>
-                <label className={`cursor-pointer rounded-lg border px-2.5 py-2 text-xs font-semibold ${values.laborPayMode === 'monthly' ? 'border-emerald bg-emerald/5 text-agri' : 'border-[var(--app-border)] text-ink-soft'}`}><input type="radio" value="monthly" className="mr-1.5 accent-emerald" {...register('laborPayMode')} />By month</label>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div><label className="mb-1 block text-[10px] text-ink-soft">Number of workers</label><input type="number" min="1" step="1" className={field} placeholder="e.g. 4" {...register('laborWorkerCount')} /></div>
-                {values.laborPayMode === 'monthly'
-                  ? <div><label className="mb-1 block text-[10px] text-ink-soft">Months they will work</label><input type="number" min="0.5" step="0.5" className={field} placeholder="e.g. 2" {...register('laborMonths')} /></div>
-                  : <div><label className="mb-1 block text-[10px] text-ink-soft">Days they will work</label><input type="number" min="1" step="1" className={field} placeholder="e.g. 18" {...register('laborDays')} /></div>}
-                <div className="col-span-2"><label className="mb-1 block text-[10px] text-ink-soft">Cost per worker per day (₹)</label><input type="number" min="0" step="1" className={field} placeholder="Daily wage for one worker" {...register('laborDailyRate')} /></div>
-              </div>
-              {Number(computedLaborCost) > 0 && <p className="mt-3 rounded-lg bg-emerald/10 px-3 py-2 text-xs font-bold text-agri">Calculated labor total: {rupees(computedLaborCost)} = {values.laborWorkerCount} worker{Number(values.laborWorkerCount) === 1 ? '' : 's'} × {values.laborPayMode === 'monthly' ? `${values.laborMonths} month(s) × 30 days` : `${values.laborDays} day(s)`} × {rupees(values.laborDailyRate)} per worker/day</p>}
-              <a href="https://www.labourbureau.gov.in/rural-wages" target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-[10px] font-semibold text-agri underline">Official state rural-wage reference <ExternalLink className="h-3 w-3" /></a>
-            </div>}
-          </div>}
-          <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
-            <button disabled={isSubmitting} type="submit" className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald to-forest px-6 py-3 text-sm font-semibold text-white shadow-glow transition disabled:opacity-60 btn-primary"><Wallet className="h-4 w-4" />{isSubmitting ? 'Saving budget…' : budgetMode === 'ai' ? 'Set AI budget and save plan' : 'Set my budget and save plan'}</button>
-            {savedMessage && <p role="status" className="text-sm font-semibold text-agri">{savedMessage}</p>}
-            {saveError && <p role="alert" className="text-sm font-semibold text-danger">{saveError}</p>}
+            <button
+              type="button"
+              onClick={() => setAppMode(APP_MODES.MY_FARM)}
+              className="rounded-xl bg-gradient-to-r from-emerald to-forest px-3.5 py-2 font-semibold text-white"
+            >
+              Switch to My Farm
+            </button>
           </div>
         </GlassCard>
-      </form>
+      )}
 
-      <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <StatsCard icon={Wallet} label="AI recommended budget" value={aiBudget ? rupees(aiBudget) : 'Not available'} tone="from-emerald to-forest" />
-        <StatsCard icon={Wallet} label="Your entered budget" value={farmerBudget ? rupees(farmerBudget) : 'Not entered'} tone="from-sky to-emerald" />
-        <StatsCard icon={Wallet} label="Selected final budget" value={selectedBudget ? rupees(selectedBudget) : 'Choose a budget'} tone="from-wheat to-earth" />
-        <StatsCard icon={Wallet} label="Known local quotes" value={rupees(result.quotedSubtotal)} tone="from-agri to-emerald" />
-      </div>
-
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+      {/* Connected Confirmed Crop Plan / Farm Context */}
+      {!isDailyUse && (
         <GlassCard className="p-5">
-          <div className="flex items-start justify-between gap-4"><div><h2 className="font-display text-base font-bold text-ink">Nearby crop market prices</h2><p className="mt-1 text-xs text-ink-soft">Official daily wholesale records for {values.cropName || 'your selected crop'}, when available.</p></div><button type="button" onClick={loadNearbyPrices} disabled={marketLoading || !values.cropName} className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-emerald/20 bg-white px-3 py-2 text-xs font-semibold text-agri hover:bg-emerald/5 disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${marketLoading ? 'animate-spin' : ''}`} />{marketLoading ? 'Loading…' : 'Find area prices'}</button></div>
-          {marketError && <p className="mt-4 rounded-xl bg-[var(--app-bg)] p-3 text-xs leading-relaxed text-ink-soft">{marketError} {!marketData?.configured && <a href="https://www.data.gov.in/help" target="_blank" rel="noreferrer" className="font-semibold text-agri underline">Get a data.gov.in API key <ExternalLink className="inline h-3 w-3" /></a>}</p>}
-          {marketData?.records?.length > 0 && <><div className="mt-4 space-y-2">{marketData.records.slice(0, 8).map((record, index) => <div key={`${record.market}-${record.arrival_date}-${index}`} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--app-bg)] p-3 text-xs"><div><p className="font-semibold text-ink">{record.market}{record.district ? ` · ${record.district}` : ''}</p><p className="mt-0.5 text-ink-soft">{record.commodity}{record.variety ? ` · ${record.variety}` : ''} · {record.arrival_date}</p></div><div className="text-right"><p className="font-bold text-ink">{rupees(record.modal_price)} / {record.unit}</p><p className="text-ink-soft">Range {rupees(record.min_price)}–{rupees(record.max_price)}</p></div></div>)}</div><p className="mt-3 text-[11px] leading-relaxed text-ink-soft">{marketData.message} Scope: {marketData.search_scope}. This is a wholesale market reference, not a farm input quote or promised sale price.</p><a href={marketData.source_url} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-agri underline">Source: AGMARKNET / data.gov.in <ExternalLink className="h-3 w-3" /></a></>}
-          {!marketData && !marketError && <p className="mt-4 text-sm text-ink-soft">Load official area-market records to compare reported wholesale prices.</p>}
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald/10 text-agri">
+                <Layers className="h-5 w-5" />
+              </span>
+              <div className="text-xs">
+                <p className="font-bold text-ink">
+                  {farmDashboard
+                    ? `${farmDashboard.farmerName} · Total ${farmDashboard.totalAcres ?? '—'} ac (${farmDashboard.remainingAcres ?? '—'} ac free, ${plots.length} plot${plots.length === 1 ? '' : 's'})`
+                    : 'Stand-alone & Saved Crop Plan Calculator'}
+                </p>
+                <p className="mt-0.5 text-ink-soft">
+                  Load your actual crop allocations or a confirmed crop recommendation plan to calculate budgets, track actual spend, and inspect category variance.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-end gap-3">
+              {Array.isArray(farmDashboard?.allocations) && farmDashboard.allocations.length > 0 && (
+                <button
+                  type="button"
+                  onClick={loadAllActiveAllocations}
+                  className="rounded-xl border border-emerald/35 bg-emerald/10 px-3.5 py-2 text-xs font-semibold text-agri hover:bg-emerald/15"
+                >
+                  Sync Active Crop Allocations ({farmDashboard.allocations.length})
+                </button>
+              )}
+              {planRecords.length > 0 && (
+                <div className="w-full sm:w-72">
+                  <label className={label}>Load Confirmed Crop Plan</label>
+                  <select
+                    value={selectedRecommendationId}
+                    onChange={(e) => loadRecommendationIntoBudget(e.target.value)}
+                    className={field}
+                  >
+                    <option value="">Custom selection</option>
+                    {planRecords.map((rec) => (
+                      <option key={rec.id} value={rec.id}>
+                        {(rec.final_plan || rec.finalPlan || []).map((i) => `${i.crop_name} (${i.acres} ac)`).join(', ')} ·{' '}
+                        {new Date(rec.createdAt).toLocaleDateString()}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
         </GlassCard>
-        <GlassCard className="p-5"><h2 className="font-display text-base font-bold text-ink">Online price references</h2><div className="mt-3 space-y-3 text-sm leading-relaxed text-ink-soft"><p><strong className="text-ink">Labor:</strong> Labour Bureau rural-wage data gives a state-level comparison; confirm the actual daily village rate.</p><p><strong className="text-ink">Fertilizer:</strong> check the current printed MRP and subsidy information with an authorized dealer. Retail cost depends on product and pack size.</p><p><strong className="text-ink">Seeds, irrigation, pesticides, and other costs:</strong> these vary by supplier, product, and season. We show nearby quote searches instead of inventing current prices.</p></div><div className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-xs font-semibold"><a href="https://www.labourbureau.gov.in/rural-wages" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-agri underline">Labour Bureau <ExternalLink className="h-3 w-3" /></a><a href="https://www.fert.nic.in/" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-agri underline">Department of Fertilizers <ExternalLink className="h-3 w-3" /></a></div><div className="mt-4 border-t border-[var(--app-border)] pt-3"><p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-ink-soft">Find nearby quote sources</p><div className="flex flex-wrap gap-2">{[['Seed shops', 'seed shops'], ['Fertilizer dealers', 'fertilizer dealers'], ['Irrigation services', 'irrigation pump rental and services'], ['Pesticide shops', 'agricultural pesticide shops'], ['Farm services', 'farm machinery and agricultural services']].map(([title, query]) => <a key={title} href={nearbySearchUrl(query, values.location)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-full border border-emerald/20 bg-white px-3 py-1.5 text-[11px] font-semibold text-agri hover:bg-emerald/5">{title}<ExternalLink className="h-3 w-3" /></a>)}</div><p className="mt-2 text-[11px] text-ink-soft">Search area: {values.location || 'set your farm location above'} · confirm current unit rates with suppliers.</p></div></GlassCard>
+      )}
+
+      {/* Top KPI Cards (real computed outputs only) */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatsCard
+          icon={Wallet}
+          label="Total Farm Investment"
+          value={rupees(calculated?.total_farm_investment)}
+          tone="from-emerald to-forest"
+        />
+        <StatsCard
+          icon={Calculator}
+          label="Weighted Per-Acre Cost"
+          value={
+            calculated?.weighted_per_acre_investment != null
+              ? `${rupees(calculated.weighted_per_acre_investment)} / ac`
+              : 'Unavailable'
+          }
+          tone="from-sky to-emerald"
+        />
+        <StatsCard
+          icon={TrendingUp}
+          label="Total Expected Revenue"
+          value={
+            calculated?.total_expected_revenue?.status === 'available'
+              ? rupees(calculated.total_expected_revenue.total)
+              : 'Unavailable'
+          }
+          tone="from-wheat to-earth"
+        />
+        <StatsCard
+          icon={Sprout}
+          label="Overall Est. Profit / Loss"
+          value={
+            calculated?.overall_estimated_profit?.status === 'available'
+              ? rupees(calculated.overall_estimated_profit.total)
+              : 'Unavailable'
+          }
+          tone="from-agri to-emerald"
+        />
       </div>
 
-      <GlassCard className="mt-6 p-5"><h2 className="font-display text-base font-bold text-ink">Crop requirements for {values.cropName || 'your selected crop'}</h2>{cropGuide ? <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3"><div className="rounded-xl bg-[var(--app-bg)] p-3"><p className="text-[10px] font-bold uppercase text-ink-soft">Fertilizer guide</p><p className="mt-1 text-sm leading-relaxed text-ink">{cropGuide.fertilizer?.npk || 'No crop-specific N-P-K quantity is listed in the catalog.'}</p></div><div className="rounded-xl bg-[var(--app-bg)] p-3"><p className="text-[10px] font-bold uppercase text-ink-soft">Water requirement</p><p className="mt-1 text-sm leading-relaxed text-ink">{cropGuide.water?.requirement || cropGuide.water_need || 'Not listed'}</p></div><div className="rounded-xl bg-[var(--app-bg)] p-3"><p className="text-[10px] font-bold uppercase text-ink-soft">Crop duration</p><p className="mt-1 text-sm leading-relaxed text-ink">{cropGuide.duration || 'Not listed'}</p></div></div> : <p className="mt-2 text-sm leading-relaxed text-ink-soft">Select a crop in AI Crop Recommendation or enter its name above to load catalog requirements where available. Check product rates with local suppliers and use soil-test advice for application amounts.</p>}</GlassCard>
+      {/* Add Crop / Acreage / Plot Toolbar */}
+      <GlassCard className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--app-border)] pb-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-ink">Crop &amp; Acreage Selector</h2>
+            <p className="text-xs text-ink-soft">
+              Add crops from your farm plan, choose acreage &amp; plot, then calculate expenses across all 13 categories.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={calcLoading}
+            onClick={() => recalculate(cropDrafts, sharedExpenses, farmDashboard?.location?.state || user?.state)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald to-forest px-4 py-2 text-xs font-semibold text-white shadow-glow disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${calcLoading ? 'animate-spin' : ''}`} />
+            {calcLoading ? 'Calculating…' : 'Recalculate Budget'}
+          </button>
+        </div>
 
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <GlassCard className="p-5"><h2 className="mb-4 font-display text-base font-bold text-ink">Known local quote breakdown</h2><div className="space-y-4">{quoteRows.map((item, index) => <div key={item.name}><MetricBar label={`${item.name}${item.complete ? '' : ' · not entered'}`} value={result.quotedSubtotal ? Math.round(item.value / result.quotedSubtotal * 100) : 0} tone={budgetBarTones[index % budgetBarTones.length]} suffix="%" /><p className="mt-1 text-right text-xs font-semibold text-ink">{item.complete ? rupees(item.value) : '—'}</p></div>)}</div><div className="mt-4 border-t border-[var(--app-border)] pt-3 text-sm font-bold text-ink">Known quote subtotal <span className="float-right">{rupees(result.quotedSubtotal)}</span></div><p className="mt-2 text-[11px] leading-relaxed text-ink-soft">This is the subtotal of entered quotes. It is separate from both whole-farm budget totals and is partial until every cost is quoted.</p></GlassCard>
-        <GlassCard className="p-5"><h2 className="font-display text-base font-bold text-ink">Budget check and actions</h2><div className="mt-4">{spendPercent !== null ? <MetricBar label="Known quotes compared with selected budget" value={spendPercent} tone={overBudget ? 'from-red-400 to-rose-500' : 'from-agri to-emerald'} /> : <p className="rounded-xl bg-[var(--app-bg)] p-3 text-sm text-ink-soft">Add all whole-farm cost totals to calculate an exact remaining budget. A partial quote subtotal is not treated as the final spend.</p>}</div><p className={`mt-3 rounded-xl p-3 text-sm font-semibold ${overBudget ? 'bg-danger/10 text-danger' : 'bg-emerald/10 text-agri'}`}>{selectedBudget ? fullyQuoted ? overBudget ? `${rupees(Math.abs(result.remainingBudget))} above the selected budget` : `${rupees(result.remainingBudget)} remaining after entered quotes` : `Selected final budget: ${rupees(selectedBudget)} · quote totals are partial` : 'Choose an AI reference budget or enter your own total.'}</p><ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-relaxed text-ink-soft">{result.savingsTips.map((tip) => <li key={tip}>{tip}</li>)}</ul>{aiBudget && farmerBudget && <p className="mt-3 rounded-xl bg-[var(--app-bg)] p-3 text-sm text-ink">AI reference and your budget differ by <strong>{rupees(Math.abs(aiBudget - farmerBudget))}</strong> for this whole farm.</p>}</GlassCard>
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <div className="sm:col-span-2">
+            <label className={label}>Add crop</label>
+            <input
+              list="agrotech-budget-crop-list"
+              value={newCropName}
+              onChange={(e) => setNewCropName(e.target.value)}
+              placeholder="e.g. Soybean, Onion, Wheat"
+              className={field}
+            />
+            <datalist id="agrotech-budget-crop-list">
+              {catalogNames.map((c) => (
+                <option key={c.id} value={c.name} />
+              ))}
+            </datalist>
+          </div>
+          <div>
+            <label className={label}>Acres</label>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              value={newCropAcres}
+              onChange={(e) => setNewCropAcres(e.target.value)}
+              className={field}
+            />
+          </div>
+          <div>
+            <label className={label}>Plot (Optional)</label>
+            <select value={newCropPlotId} onChange={(e) => setNewCropPlotId(e.target.value)} className={field}>
+              <option value="">Farm-level</option>
+              {plots.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.plotName} ({p.acres} ac)
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleAddCrop}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald/40 bg-emerald/10 px-4 py-2 text-xs font-semibold text-agri hover:bg-emerald/15"
+          >
+            <Plus className="h-3.5 w-3.5" /> Add Crop to Budget
+          </button>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-semibold text-ink-soft">Available Cash Budget (₹ optional):</label>
+            <input
+              type="number"
+              min="1"
+              step="1"
+              value={availableBudget}
+              onChange={(e) => setAvailableBudget(e.target.value)}
+              placeholder="e.g. 150000"
+              className="w-36 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs text-ink"
+            />
+          </div>
+        </div>
+        {calcError && (
+          <p role="alert" className="mt-3 flex items-center gap-2 rounded-xl bg-danger/10 p-3 text-xs text-danger">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{calcError}</span>
+          </p>
+        )}
+      </GlassCard>
+
+      {/* Per-Crop 13-Category Expense Editor + Yield/Price + Scenarios */}
+      {cropDrafts.map((crop, idx) => {
+        const resultCrop = calculated?.crop_budgets?.[idx]
+        const histRef = resultCrop?.historical_reference
+        const marketData = marketInfoByCrop[crop.crop_name]
+        return (
+          <GlassCard key={`${crop.crop_name}-${idx}`} className="p-5 sm:p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--app-border)] pb-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-lg font-bold text-ink">
+                    {crop.crop_name || `Crop #${idx + 1}`}
+                  </h3>
+                  <span className="rounded-full bg-emerald/10 px-2.5 py-0.5 text-xs font-bold text-agri">
+                    {crop.acres} acres
+                  </span>
+                  {resultCrop && (
+                    <ProvenanceBadge
+                      provenance={
+                        resultCrop.expense_source === 'farmer_entered'
+                          ? 'verified_live_mandi'
+                          : resultCrop.expense_source === 'verified_historical_reference'
+                          ? 'verified_historical_reference'
+                          : 'unavailable'
+                      }
+                    />
+                  )}
+                </div>
+                {histRef?.status === 'available' ? (
+                  <p className="mt-1 text-xs text-ink-soft">
+                    Historical {histRef.reference_year} ref: {rupees(histRef.per_acre)}/ac ({rupees(histRef.total_for_acres)} total) — {histRef.geographic_scope}.{' '}
+                    {histRef.source_url && (
+                      <a href={histRef.source_url} target="_blank" rel="noreferrer" className="font-semibold text-agri underline inline-flex items-center gap-1">
+                        Source <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-xs text-ink-soft">
+                    No published historical cost benchmark available for this crop; enter itemized local quotes below.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={crop.acres}
+                  onChange={(e) => updateCropDraft(idx, { acres: e.target.value })}
+                  className="w-24 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs font-semibold text-ink"
+                  aria-label="Allocated acres"
+                />
+                <select
+                  value={crop.plot_id}
+                  onChange={(e) => updateCropDraft(idx, { plot_id: e.target.value })}
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs text-ink"
+                >
+                  <option value="">Farm-level</option>
+                  {plots.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.plotName} ({p.acres} ac)
+                    </option>
+                  ))}
+                </select>
+                {cropDrafts.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveCrop(idx)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-danger/30 px-2.5 py-1.5 text-xs font-semibold text-danger hover:bg-danger/10"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Remove
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Expense Input Options */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--app-bg)] p-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="font-semibold text-ink">Expense entry mode:</label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={(crop.expense_input_mode || 'total') === 'total'}
+                    onChange={() => updateCropDraft(idx, { expense_input_mode: 'total' })}
+                    className="accent-emerald"
+                  />
+                  Whole crop (₹)
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={crop.expense_input_mode === 'per_acre'}
+                    onChange={() => updateCropDraft(idx, { expense_input_mode: 'per_acre' })}
+                    className="accent-emerald"
+                  />
+                  Per acre (₹/ac)
+                </label>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-ink-soft">
+                <input
+                  type="checkbox"
+                  checked={Boolean(crop.use_historical_reference)}
+                  onChange={(e) => updateCropDraft(idx, { use_historical_reference: e.target.checked })}
+                  className="accent-emerald"
+                />
+                Fallback to 2018-19 historical benchmark when itemized quotes are empty
+              </label>
+            </div>
+
+            {/* 13 Expense Categories Grid */}
+            <div>
+              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-ink-soft">
+                13-Category Crop Expense Breakdown ({resultCrop?.entered_categories_count ?? 0}/{categories.length} farmer quotes entered)
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {categories.map((cat) => {
+                  const row = resultCrop?.expense_breakdown?.find((b) => b.key === cat.key)
+                  return (
+                    <div key={cat.key} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3">
+                      <label className="mb-1 block text-[11px] font-semibold text-ink">{cat.label}</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder={crop.expense_input_mode === 'per_acre' ? '₹ / acre' : '₹ whole crop'}
+                        value={crop.expenses?.[cat.key] ?? ''}
+                        onChange={(e) => updateExpenseCategory(idx, cat.key, e.target.value)}
+                        className={field}
+                      />
+                      {row?.entered && (
+                        <p className="mt-1 text-[10px] text-agri">
+                          Per acre: {rupees(row.per_acre)} · Total: {rupees(row.total)}
+                        </p>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* Yield & Market Price Assumptions */}
+            <div className="grid grid-cols-1 gap-4 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-4 lg:grid-cols-3">
+              <div>
+                <label className={label}>Expected yield (quintals / acre)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0.1"
+                  value={crop.expected_yield_per_acre}
+                  onChange={(e) => updateCropDraft(idx, { expected_yield_per_acre: e.target.value })}
+                  placeholder={
+                    resultCrop?.yield_data?.per_acre_quintals != null
+                      ? `Ref midpoint: ${resultCrop.yield_data.per_acre_quintals} q/ac`
+                      : 'Enter expected q/acre'
+                  }
+                  className={field}
+                />
+                <p className="mt-1 text-[10px] text-ink-soft">{resultCrop?.yield_data?.note}</p>
+              </div>
+
+              <div>
+                <label className={label}>Expected selling price (₹ / quintal)</label>
+                <input
+                  type="number"
+                  step="1"
+                  min="1"
+                  value={crop.expected_price_per_quintal}
+                  onChange={(e) => updateCropDraft(idx, { expected_price_per_quintal: e.target.value })}
+                  placeholder="Enter expected mandi rate (₹/q)"
+                  className={field}
+                />
+                <p className="mt-1 text-[10px] text-ink-soft">{resultCrop?.price_data?.note}</p>
+              </div>
+
+              <div className="flex flex-col justify-between gap-2">
+                <div>
+                  <label className={label}>Verified AGMARKNET mandi reference</label>
+                  <button
+                    type="button"
+                    disabled={marketLoadingIndex === idx || !crop.crop_name}
+                    onClick={() => handleLoadMandiPrice(idx)}
+                    className="w-full rounded-xl border border-emerald/35 bg-emerald/10 px-3 py-2 text-xs font-semibold text-agri hover:bg-emerald/15 disabled:opacity-50"
+                  >
+                    {marketLoadingIndex === idx ? 'Checking AGMARKNET…' : 'Check Live Official Mandi Price'}
+                  </button>
+                </div>
+                {crop.verified_market_price_per_quintal && (
+                  <p className="text-[11px] font-semibold text-agri">
+                    Loaded: {rupees(crop.verified_market_price_per_quintal)}/q ({crop.verified_price_source_note})
+                  </p>
+                )}
+                {marketData && !marketData.records?.length && (
+                  <p className="text-[10px] text-ink-soft">{marketData.message}</p>
+                )}
+              </div>
+            </div>
+
+            {/* Crop Financial Output Summary & Break-Even */}
+            {resultCrop && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+                    <p className="text-[10px] font-bold uppercase text-ink-soft">Crop Total Investment</p>
+                    <p className="mt-1 font-display text-base font-bold text-ink">{rupees(resultCrop.total_investment)}</p>
+                    <p className="mt-0.5 text-ink-soft">
+                      {resultCrop.per_acre_investment != null ? `${rupees(resultCrop.per_acre_investment)} / ac` : 'Cost unavailable'}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+                    <p className="text-[10px] font-bold uppercase text-ink-soft">Break-Even Selling Price</p>
+                    <p className="mt-1 font-display text-base font-bold text-agri">
+                      {resultCrop.break_even_price?.status === 'available'
+                        ? `${rupees(resultCrop.break_even_price.price_per_quintal)} / q`
+                        : 'Unavailable'}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-ink-soft">
+                      {resultCrop.break_even_price?.note || resultCrop.break_even_price?.reason}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+                    <p className="text-[10px] font-bold uppercase text-ink-soft">Expected Revenue</p>
+                    <p className="mt-1 font-display text-base font-bold text-ink">
+                      {resultCrop.expected_revenue?.status === 'available'
+                        ? rupees(resultCrop.expected_revenue.total)
+                        : 'Unavailable'}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-ink-soft">
+                      {resultCrop.expected_revenue?.status === 'available'
+                        ? `${rupees(resultCrop.expected_revenue.per_acre)}/ac (${resultCrop.expected_revenue.total_yield_quintals} q)`
+                        : resultCrop.expected_revenue?.reason}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+                    <p className="text-[10px] font-bold uppercase text-ink-soft">Estimated Profit / Loss</p>
+                    <p
+                      className={`mt-1 font-display text-base font-bold ${
+                        resultCrop.estimated_profit?.is_loss ? 'text-danger' : 'text-agri'
+                      }`}
+                    >
+                      {resultCrop.estimated_profit?.status === 'available'
+                        ? rupees(resultCrop.estimated_profit.total)
+                        : 'Unavailable'}
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-ink-soft">
+                      {resultCrop.estimated_profit?.status === 'available'
+                        ? `${rupees(resultCrop.estimated_profit.per_acre)}/ac (${resultCrop.estimated_profit.margin_pct}% margin)`
+                        : resultCrop.estimated_profit?.reason}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Conservative / Expected / Optimistic Scenarios */}
+                <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <p className="font-display text-sm font-bold text-ink">Financial Scenarios ({crop.crop_name})</p>
+                    <span className="text-[11px] text-ink-soft">Indicative only — never guaranteed returns</span>
+                  </div>
+                  {resultCrop.scenarios?.status === 'available' ? (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-xs">
+                      {resultCrop.scenarios.items.map((sc) => (
+                        <div key={sc.id} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-3">
+                          <p className="font-bold text-ink">{sc.label}</p>
+                          <p className="mt-1 text-ink-soft">
+                            Yield: <strong>{sc.yield_quintals} q</strong> · Price: <strong>{rupees(sc.price_per_quintal)}/q</strong>
+                          </p>
+                          <p className="text-ink-soft">
+                            Expenses: <strong>{rupees(sc.expenses)}</strong> · Revenue: <strong>{rupees(sc.revenue)}</strong>
+                          </p>
+                          <p className={`mt-1 text-sm font-bold ${sc.profit_or_loss < 0 ? 'text-danger' : 'text-agri'}`}>
+                            Est. Net: {rupees(sc.profit_or_loss)}
+                          </p>
+                          <p className="mt-1 text-[10px] text-ink-soft">{sc.assumptions}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-ink-soft">{resultCrop.scenarios?.reason}</p>
+                  )}
+                </div>
+              </div>
+            )}
+          </GlassCard>
+        )
+      })}
+
+      {/* Shared Whole-Farm Expenses (Zero Double Counting) & Plot-Wise Breakdown */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <GlassCard className="p-5">
+          <h2 className="font-display text-base font-bold text-ink">Shared Farm Expenses (Counted Once)</h2>
+          <p className="mt-1 text-xs text-ink-soft">
+            Add whole-farm expenses shared across crops (e.g., pump electricity, tractor maintenance). Counted once in Total Farm Investment to prevent double-counting.
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <input
+              value={sharedDraft.label}
+              onChange={(e) => setSharedDraft((p) => ({ ...p, label: e.target.value }))}
+              placeholder="Expense description"
+              className={field}
+            />
+            <select
+              value={sharedDraft.category}
+              onChange={(e) => setSharedDraft((p) => ({ ...p, category: e.target.value }))}
+              className={field}
+            >
+              {categories.map((c) => (
+                <option key={c.key} value={c.key}>{c.label}</option>
+              ))}
+            </select>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min="0"
+                value={sharedDraft.amount}
+                onChange={(e) => setSharedDraft((p) => ({ ...p, amount: e.target.value }))}
+                placeholder="₹ amount"
+                className={field}
+              />
+              <button
+                type="button"
+                onClick={handleAddSharedExpense}
+                className="shrink-0 rounded-xl bg-emerald/15 px-3 text-xs font-semibold text-agri hover:bg-emerald/25"
+              >
+                Add
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-2">
+            {sharedExpenses.length === 0 ? (
+              <p className="text-xs text-ink-soft">No shared farm expenses added.</p>
+            ) : (
+              sharedExpenses.map((sh) => (
+                <div key={sh.id} className="flex items-center justify-between rounded-xl bg-[var(--app-surface)] px-3 py-2 text-xs">
+                  <span className="font-semibold text-ink">{sh.label}</span>
+                  <div className="flex items-center gap-3">
+                    <span className="font-bold text-agri">{rupees(sh.amount)}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = sharedExpenses.filter((s) => s.id !== sh.id)
+                        setSharedExpenses(next)
+                        recalculate(cropDrafts, next, farmDashboard?.location?.state || user?.state)
+                      }}
+                      className="text-danger hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </GlassCard>
+
+        <GlassCard className="p-5">
+          <h2 className="font-display text-base font-bold text-ink">Plot-Wise &amp; Multi-Crop Investment Summary</h2>
+          {calculated ? (
+            <div className="mt-3 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl bg-[var(--app-surface)] p-3">
+                  <p className="text-ink-soft">Crop Direct Investment</p>
+                  <p className="mt-0.5 font-bold text-ink">{rupees(calculated.crop_direct_investment)}</p>
+                </div>
+                <div className="rounded-xl bg-[var(--app-surface)] p-3">
+                  <p className="text-ink-soft">Shared Farm Expenses</p>
+                  <p className="mt-0.5 font-bold text-ink">{rupees(calculated.shared_farm_expenses_total)}</p>
+                </div>
+              </div>
+
+              {availableBudgetNum != null && calculated.total_farm_investment != null && (
+                <div>
+                  <MetricBar
+                    label="Planned investment vs available budget"
+                    value={Math.min(100, Math.round((calculated.total_farm_investment / availableBudgetNum) * 100))}
+                    tone={calculated.total_farm_investment > availableBudgetNum ? 'from-red-400 to-rose-500' : 'from-agri to-emerald'}
+                  />
+                  <p className={`mt-1 font-semibold ${calculated.total_farm_investment > availableBudgetNum ? 'text-danger' : 'text-agri'}`}>
+                    {calculated.total_farm_investment > availableBudgetNum
+                      ? `Shortfall of ${rupees(calculated.total_farm_investment - availableBudgetNum)} vs entered budget`
+                      : `${rupees(availableBudgetNum - calculated.total_farm_investment)} remaining within available budget`}
+                  </p>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <p className="font-bold text-ink-soft">By Plot:</p>
+                {(calculated.plot_wise_investment || []).map((pw, idx) => (
+                  <div key={`${pw.plot_name}-${idx}`} className="flex items-center justify-between rounded-lg bg-[var(--app-surface)] px-3 py-2">
+                    <span className="font-semibold text-ink">
+                      {pw.plot_name} ({pw.allocated_acres} ac · {pw.crops.join(', ')})
+                    </span>
+                    <span className="font-bold text-agri">
+                      {pw.estimated_investment != null ? rupees(pw.estimated_investment) : 'Incomplete cost'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p className="mt-2 text-xs text-ink-soft">Click Recalculate Budget above to view plot-wise totals.</p>
+          )}
+        </GlassCard>
+      </div>
+
+      {!isDailyUse && (
+        <BudgetVarianceDashboard
+          calculated={calculated}
+          dashboardData={budgetDashboard}
+          ledger={budgetDashboard?.actual_expenses_ledger || []}
+          cropChangeNotices={budgetDashboard?.crop_change_notices || []}
+        />
+      )}
+
+      {/* Explicit Confirmation & Save Versioned Budget */}
+      {!isDailyUse && (
+        <GlassCard className="border border-emerald/25 p-5 sm:p-6">
+        <h2 className="font-display text-base font-bold text-ink">Confirm &amp; Save Versioned Financial Plan</h2>
+        <p className="mt-1 text-xs text-ink-soft">
+          Saving creates a new tracked revision so you can inspect previous estimates or update actual expenses during cultivation.
+        </p>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className={label}>Revision Note (Optional)</label>
+            <input
+              value={revisionNote}
+              onChange={(e) => setRevisionNote(e.target.value)}
+              placeholder="e.g. Verified local dealer quotes for Kharif Soybean"
+              className={field}
+            />
+          </div>
+          <div className="flex items-end">
+            <label className="flex items-start gap-2.5 text-xs font-semibold text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={budgetConfirmed}
+                onChange={(e) => setBudgetConfirmed(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-emerald"
+              />
+              <span>
+                I confirm these expense assumptions, historical/reference labels, and acknowledge revenue &amp; profit scenarios are non-guaranteed estimates.
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-3">
+          <button
+            type="button"
+            disabled={savingBudget || !budgetConfirmed}
+            onClick={handleSaveConfirmedBudget}
+            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald to-forest px-5 py-2.5 text-sm font-semibold text-white shadow-glow disabled:opacity-50"
+          >
+            <CheckCircle2 className="h-4 w-4" />
+            {savingBudget ? 'Saving Revision…' : 'Confirm & Save Budget Plan'}
+          </button>
+        </div>
+      </GlassCard>
+      )}
+
+      {/* Log Actual Expenses Later + Budget Revision History & Comparison */}
+      {!isDailyUse && (
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <GlassCard className="p-5">
+          <h2 className="font-display text-base font-bold text-ink">Record Actual Payment / Expense</h2>
+          <p className="mt-1 text-xs text-ink-soft">
+            Track real cash spent on a saved budget crop without losing your earlier planned estimate ({rupees(calculated?.actual_spent_total || 0)} actual spent so far).
+          </p>
+          <form onSubmit={handleAddActualExpense} className="mt-4 space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className={label}>Saved Crop *</label>
+                <select
+                  value={actualDraft.crop_name || cropDrafts[0]?.crop_name || ''}
+                  onChange={(e) => {
+                    const chosen = cropDrafts.find((c) => c.crop_name === e.target.value)
+                    setActualDraft((p) => ({
+                      ...p,
+                      crop_name: e.target.value,
+                      allocation_id: chosen?.allocation_id || '',
+                    }))
+                  }}
+                  className={field}
+                >
+                  {cropDrafts.map((c, i) => (
+                    <option key={`${c.crop_name}-${i}`} value={c.crop_name}>
+                      {c.crop_name} ({c.acres} ac)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={label}>Category *</label>
+                <select
+                  value={actualDraft.category}
+                  onChange={(e) => setActualDraft((p) => ({ ...p, category: e.target.value }))}
+                  className={field}
+                >
+                  {categories.map((c) => (
+                    <option key={c.key} value={c.key}>{c.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={label}>Actual Amount Paid (₹) *</label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={actualDraft.amount}
+                  onChange={(e) => setActualDraft((p) => ({ ...p, amount: e.target.value }))}
+                  placeholder="e.g. 4200"
+                  className={field}
+                />
+              </div>
+              <div>
+                <label className={label}>Payment Date *</label>
+                <input
+                  type="date"
+                  value={actualDraft.paid_at}
+                  onChange={(e) => setActualDraft((p) => ({ ...p, paid_at: e.target.value }))}
+                  className={field}
+                />
+              </div>
+              <div>
+                <label className={label}>Quantity (optional)</label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={actualDraft.quantity}
+                  onChange={(e) => setActualDraft((p) => ({ ...p, quantity: e.target.value }))}
+                  placeholder="e.g. 25"
+                  className={field}
+                />
+              </div>
+              <div>
+                <label className={label}>Unit (optional)</label>
+                <input
+                  value={actualDraft.unit}
+                  onChange={(e) => setActualDraft((p) => ({ ...p, unit: e.target.value }))}
+                  placeholder="e.g. kg, bags, litres"
+                  className={field}
+                />
+              </div>
+              <div>
+                <label className={label}>Vendor / Supplier</label>
+                <input
+                  value={actualDraft.vendor}
+                  onChange={(e) => setActualDraft((p) => ({ ...p, vendor: e.target.value }))}
+                  placeholder="e.g. Agro Seva Kendra"
+                  className={field}
+                />
+              </div>
+              <div>
+                <label className={label}>Notes / Receipt Ref</label>
+                <input
+                  value={actualDraft.notes}
+                  onChange={(e) => setActualDraft((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="e.g. Receipt #104, batch 2"
+                  className={field}
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-semibold text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={actualConfirmed}
+                onChange={(e) => setActualConfirmed(e.target.checked)}
+                className="h-4 w-4 accent-emerald"
+              />
+              Confirm recording this actual payment entry
+            </label>
+            <button
+              type="submit"
+              disabled={savingActual || !actualConfirmed}
+              className="rounded-xl border border-emerald/40 bg-emerald/10 px-4 py-2 text-xs font-semibold text-agri hover:bg-emerald/15 disabled:opacity-50"
+            >
+              {savingActual ? 'Recording…' : 'Record Actual Expense'}
+            </button>
+          </form>
+        </GlassCard>
+
+        <GlassCard className="p-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <History className="h-4 w-4 text-agri" />
+              <h2 className="font-display text-base font-bold text-ink">Budget Version History ({revisions.length})</h2>
+            </div>
+          </div>
+          {revisions.length === 0 ? (
+            <p className="mt-3 text-xs text-ink-soft">
+              No saved budget versions yet. Confirm and save a budget above to track revisions over time.
+            </p>
+          ) : (
+            <div className="mt-3 space-y-2.5">
+              {revisions.slice(0, 6).map((rev) => (
+                <div key={rev.id} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-bold text-ink">
+                      v{rev.version || '?'} · {rev.note || 'Budget snapshot'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => loadRevisionIntoEditor(rev)}
+                      className="rounded-lg border border-emerald/30 px-2.5 py-1 text-[11px] font-semibold text-agri hover:bg-emerald/10"
+                    >
+                      Load in Editor
+                    </button>
+                  </div>
+                  <p className="mt-1 text-ink-soft">
+                    Saved {new Date(rev.savedAt).toLocaleString()} · Investment: {rupees(rev.total_farm_investment)} · Actual Spent: {rupees(rev.actual_spent_total)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {revisions.length >= 2 && (
+            <div className="mt-4 border-t border-[var(--app-border)] pt-3 space-y-2">
+              <div className="flex items-center gap-2">
+                <Scale className="h-4 w-4 text-agri" />
+                <p className="text-xs font-bold text-ink">Compare Two Revisions</p>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <select value={compareRevA} onChange={(e) => setCompareRevA(e.target.value)} className={field}>
+                  {revisions.map((r) => (
+                    <option key={r.id} value={r.id}>v{r.version} ({new Date(r.savedAt).toLocaleDateString()})</option>
+                  ))}
+                </select>
+                <select value={compareRevB} onChange={(e) => setCompareRevB(e.target.value)} className={field}>
+                  {revisions.map((r) => (
+                    <option key={r.id} value={r.id}>v{r.version} ({new Date(r.savedAt).toLocaleDateString()})</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleCompareRevisions}
+                  className="rounded-xl bg-emerald/15 px-3 py-2 text-xs font-semibold text-agri hover:bg-emerald/25"
+                >
+                  Compare Delta
+                </button>
+              </div>
+              {revisionCompare && (
+                <div className="rounded-xl bg-[var(--app-bg)] p-3 text-xs space-y-1">
+                  <p>
+                    <strong>Investment Delta:</strong>{' '}
+                    {revisionCompare.deltas?.investment_delta != null
+                      ? `${revisionCompare.deltas.investment_delta >= 0 ? '+' : ''}${rupees(revisionCompare.deltas.investment_delta)}`
+                      : 'Unavailable'}
+                  </p>
+                  <p>
+                    <strong>Actual Spent Delta:</strong>{' '}
+                    {revisionCompare.deltas?.actual_spent_delta >= 0 ? '+' : ''}
+                    {rupees(revisionCompare.deltas?.actual_spent_delta)}
+                  </p>
+                  <p>
+                    <strong>Profit Estimate Delta:</strong>{' '}
+                    {revisionCompare.deltas?.estimated_profit_delta != null
+                      ? `${revisionCompare.deltas.estimated_profit_delta >= 0 ? '+' : ''}${rupees(revisionCompare.deltas.estimated_profit_delta)}`
+                      : 'Unavailable without complete revenue data'}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </GlassCard>
+      </div>
+      )}
+
+      <div className="flex items-start gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-3.5 text-xs text-ink-soft">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-agri" />
+        <p>
+          {calculated?.disclaimer ||
+            'Historical 2018-19 Maharashtra Cost-C figures are reference benchmarks only, not verified local quotes. Revenue, break-even, and financial scenarios are analytical estimates and are never guaranteed.'}
+        </p>
       </div>
     </div>
   )

@@ -1,5 +1,68 @@
-import { getCropDetail, getCropNames, getFarmerCropGuide } from './knowledgeService.js'
 import apiClient from './api.js'
+
+export async function getGeneralHarvestGuide() {
+  const res = await apiClient.get('/api/harvest/guide', { timeout: 10000 })
+  return res.data
+}
+
+export async function getHarvestPlanners(referenceDate = null, mode = null) {
+  const res = await apiClient.get('/api/harvest/planners', {
+    params: {
+      ...(referenceDate ? { reference_date: referenceDate } : {}),
+      ...(mode ? { mode } : {}),
+    },
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+    timeout: 15000,
+  })
+  return res.data
+}
+
+export async function updateHarvestPlanner(allocationId, payload, mode = null) {
+  const res = await apiClient.put(
+    `/api/harvest/planners/${encodeURIComponent(allocationId)}`,
+    { ...payload, ...(mode ? { mode } : {}) },
+    {
+      headers: mode ? { 'X-App-Mode': mode } : undefined,
+      timeout: 15000,
+    }
+  )
+  return res.data
+}
+
+export async function getHarvestRecords({ allocationId = null, plotId = null, crop = null, mode = null } = {}) {
+  const res = await apiClient.get('/api/harvest/records', {
+    params: {
+      ...(allocationId ? { allocation_id: allocationId } : {}),
+      ...(plotId ? { plot_id: plotId } : {}),
+      ...(crop ? { crop } : {}),
+      ...(mode ? { mode } : {}),
+    },
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+    timeout: 12000,
+  })
+  return res.data
+}
+
+export async function createHarvestRecord(payload, mode = null) {
+  const res = await apiClient.post(
+    '/api/harvest/records',
+    { ...payload, ...(mode ? { mode } : {}) },
+    { headers: mode ? { 'X-App-Mode': mode } : undefined, timeout: 15000 }
+  )
+  return res.data
+}
+
+export async function updateHarvestRecord(recordId, payload, mode = null) {
+  const res = await apiClient.put(
+    `/api/harvest/records/${encodeURIComponent(recordId)}`,
+    { ...payload, ...(mode ? { mode } : {}) },
+    {
+      headers: mode ? { 'X-App-Mode': mode } : undefined,
+      timeout: 15000,
+    }
+  )
+  return res.data
+}
 
 // Standard APMC Mandi Modal Prices / Minimum Support Prices (MSP) reference table (in ₹/quintal)
 export const CROP_MARKET_BENCHMARKS = {
@@ -156,7 +219,7 @@ export function formatINR(amount) {
 }
 
 /** Check if combine harvester is standard for this crop */
-export function isCombineHarvesterSuitable(cropId = '', category = '') {
+export function isCombineHarvesterSuitable(cropId = '') {
   const id = cropId.toLowerCase()
   return ['wheat', 'rice', 'paddy', 'soybean', 'chickpea', 'barley', 'maize'].includes(id)
 }

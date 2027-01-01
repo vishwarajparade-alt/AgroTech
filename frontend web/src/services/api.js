@@ -25,6 +25,7 @@ export function clearAuthSession(notify = true) {
     localStorage.removeItem('agrotech_token')
     localStorage.removeItem('agrotech_refresh_token')
     localStorage.removeItem('agrotech_user')
+    localStorage.removeItem('agrotech_app_mode')
   } catch { /* ignore */ }
   if (notify && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('agrotech:session-expired'))

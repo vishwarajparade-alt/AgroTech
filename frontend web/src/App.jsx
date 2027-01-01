@@ -1,6 +1,7 @@
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { MotionConfig } from 'framer-motion'
 import { AuthProvider } from './context/AuthContext.jsx'
+import { AppModeProvider } from './context/AppModeContext.jsx'
 import { ToastProvider } from './components/shared/Toast.jsx'
 import { LanguageProvider } from './context/LanguageContext.jsx'
 import { ThemeProvider } from './context/ThemeContext.jsx'
@@ -31,6 +32,7 @@ import BestBuyerPage from './pages/dashboard/BestBuyerPage.jsx'
 import BuyerDetailPage from './pages/dashboard/BuyerDetailPage.jsx'
 import GovernmentSchemesPage from './pages/dashboard/GovernmentSchemesPage.jsx'
 import FarmHistoryPage from './pages/dashboard/FarmHistoryPage.jsx'
+import ProposalsPage from './pages/dashboard/ProposalsPage.jsx'
 import ReportsPage from './pages/dashboard/ReportsPage.jsx'
 import SettingsPage from './pages/dashboard/SettingsPage.jsx'
 
@@ -47,6 +49,7 @@ export default function App() {
     <ThemeProvider>
       <MotionConfig reducedMotion="user">
         <AuthProvider>
+          <AppModeProvider>
           <LanguageProvider>
             <ToastProvider>
               <Routes>
@@ -79,6 +82,7 @@ export default function App() {
               <Route path="/best-buyer/:id" element={<BuyerDetailPage />} />
               <Route path="/government-schemes" element={<GovernmentSchemesPage />} />
               <Route path="/history" element={<FarmHistoryPage />} />
+              <Route path="/proposals" element={<ProposalsPage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/settings" element={<SettingsPage />} />
@@ -98,6 +102,7 @@ export default function App() {
               </Routes>
             </ToastProvider>
           </LanguageProvider>
+          </AppModeProvider>
         </AuthProvider>
       </MotionConfig>
     </ThemeProvider>

@@ -1,26 +1,48 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { useSearchParams } from 'react-router-dom'
-import { Gauge, ShieldAlert, Sparkles } from 'lucide-react'
+import { Gauge, Scale, ShieldAlert, Sparkles } from 'lucide-react'
 import SectionHeader from '../../components/shared/SectionHeader.jsx'
 import { PageLoader } from '../../components/shared/Loader.jsx'
+import { useAuth } from '../../context/AuthContext.jsx'
+import { useAppMode } from '../../context/AppModeContext.jsx'
+import { getFarmDashboardSummary } from '../../services/farmerService.js'
 
 const CropSuccessPage = lazy(() => import('./CropSuccessPage.jsx'))
 const RiskIndexPage = lazy(() => import('./RiskIndexPage.jsx'))
+const CropComparisonPanel = lazy(() => import('../../components/dashboard/CropComparisonPanel.jsx'))
 
 const TABS = [
   { id: 'success', label: 'Crop Success Score', caption: 'Farm compatibility', icon: Gauge },
   { id: 'risk', label: 'Risk Index', caption: 'Conditions to watch', icon: ShieldAlert },
+  { id: 'compare', label: 'Crop Intelligence & Compare', caption: '55-crop profiles & tradeoffs', icon: Scale },
 ]
 
 export default function CropIntelligencePage() {
+  const { user } = useAuth()
+  const { isDailyUse } = useAppMode()
   const [searchParams, setSearchParams] = useSearchParams()
-  const activeTab = searchParams.get('tab') === 'risk' ? 'risk' : 'success'
+  const rawTab = searchParams.get('tab')
+  const activeTab = rawTab === 'risk' ? 'risk' : rawTab === 'compare' ? 'compare' : 'success'
   const [visited, setVisited] = useState(() => new Set([activeTab]))
+  const [farmSummary, setFarmSummary] = useState(null)
 
   useEffect(() => {
     setVisited((current) => current.has(activeTab) ? current : new Set([...current, activeTab]))
   }, [activeTab])
+
+  useEffect(() => {
+    let active = true
+    const hasToken = Boolean(typeof window !== 'undefined' && localStorage.getItem('agrotech_token'))
+    if (isDailyUse || (!user && !hasToken)) {
+      setFarmSummary(null)
+      return undefined
+    }
+    getFarmDashboardSummary()
+      .then((data) => { if (active) setFarmSummary(data) })
+      .catch(() => {})
+    return () => { active = false }
+  }, [isDailyUse, user])
 
   const selectTab = (tab) => {
     setVisited((current) => current.has(tab) ? current : new Set([...current, tab]))
@@ -35,13 +57,17 @@ export default function CropIntelligencePage() {
       className="space-y-5"
     >
       <SectionHeader
-        eyebrow="Farm Intelligence"
+        eyebrow={isDailyUse ? 'Daily Use · General Crop Intelligence' : 'My Farm Intelligence'}
         title="Crop Intelligence"
-        description="Review how well your selected crop fits your farm, then explore the weather, soil, water, and budget risks behind the assessment."
+        description={
+          isDailyUse
+            ? 'Explore general crop durations, growth stages, water/soil needs, weather factors, and trade-offs across 55 Indian crops without accessing private farm records.'
+            : 'Review how well your selected crop fits your farm, then explore the weather, soil, water, and budget risks behind the assessment.'
+        }
       />
 
       <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-2 shadow-sm">
-        <div role="tablist" aria-label="Crop intelligence views" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div role="tablist" aria-label="Crop intelligence views" className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {TABS.map(({ id, label, caption, icon: Icon }) => {
             const selected = activeTab === id
             return (
@@ -102,6 +128,37 @@ export default function CropIntelligencePage() {
           >
             <Suspense fallback={<PageLoader label="Loading Risk Index…" />}>
               <RiskIndexPage />
+            </Suspense>
+          </section>
+        )}
+        {visited.has('compare') && (
+          <section
+            id="crop-intelligence-panel-compare"
+            role="tabpanel"
+            aria-labelledby="crop-intelligence-tab-compare"
+            aria-hidden={activeTab !== 'compare'}
+            inert={activeTab !== 'compare'}
+            className={`transition-[opacity,transform,visibility] duration-250 motion-reduce:transition-none ${activeTab === 'compare' ? 'visible translate-y-0 opacity-100' : 'invisible pointer-events-none translate-y-1 opacity-0'}`}
+          >
+            <Suspense fallback={<PageLoader label="Loading Crop Comparison…" />}>
+              <CropComparisonPanel
+                initialSelected={
+                  farmSummary?.allocations?.length >= 2
+                    ? farmSummary.allocations.map((a) => a.cropName).slice(0, 4)
+                    : user?.currentCrop
+                    ? [user.currentCrop, 'Chickpea', 'Soybean']
+                    : ['Soybean', 'Cotton', 'Pigeon Pea (Tur / Arhar)']
+                }
+                farmAcres={farmSummary?.remainingAcres ?? farmSummary?.totalAcres ?? null}
+                farmContext={{
+                  state: farmSummary?.location?.state || user?.state,
+                  district: farmSummary?.location?.district || user?.district,
+                  season: farmSummary?.season || user?.season,
+                  soilType: farmSummary?.soilAndWater?.soilType || user?.soilType,
+                  waterAvailability: farmSummary?.soilAndWater?.waterAvailability || user?.waterAvailability,
+                  irrigationFacilities: farmSummary?.soilAndWater?.irrigationFacilities || user?.irrigationFacilities,
+                }}
+              />
             </Suspense>
           </section>
         )}

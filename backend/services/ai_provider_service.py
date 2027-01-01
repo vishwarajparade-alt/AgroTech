@@ -345,6 +345,68 @@ def _probe_ollama(keys: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         }
 
 
+def _format_local_ollama_role_meta(model_name: str, role: str) -> Tuple[str, str, bool, bool]:
+    """Return `(label, description, supports_vision, recommended)` matching actual model ID."""
+    low = (model_name or "").lower()
+    is_vis = "llava" in low or "vision" in low or "-vl" in low
+    if role == "custom":
+        return (
+            f"AgroTech Farmer ({model_name})",
+            "Future custom-trained AgroTech Indian agriculture model.",
+            False,
+            False,
+        )
+    if "llama3.1" in low:
+        return (
+            f"Llama 3.1 8B ({model_name})",
+            "Primary AI chat & detailed agronomic reasoning." if role == "primary" else "Detailed agronomic reasoning, planning & comparisons.",
+            is_vis,
+            role == "primary",
+        )
+    if "llama3.2" in low:
+        return (
+            f"Llama 3.2 3B ({model_name})",
+            "Lightweight fast farming assistant." if role != "primary" else "Fast Ollama model for normal farming questions.",
+            is_vis,
+            role == "primary",
+        )
+    if "llava" in low or role == "vision":
+        return (
+            f"LLaVA 7B ({model_name})" if "llava" in low else f"Ollama Vision ({model_name})",
+            "Crop leaf & farm image visual understanding (Ollama).",
+            True,
+            False,
+        )
+    return (
+        f"Ollama ({model_name})",
+        "Configured local Ollama farming model.",
+        is_vis,
+        role == "primary",
+    )
+
+
+def check_ollama_version(keys: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Verify Ollama daemon availability via `/api/version` for explicit local health diagnostics."""
+    rt = keys or _get_runtime_keys()
+    if not rt["ollama_enabled"]:
+        return {"enabled": False, "reachable": False, "version": None}
+    base = rt["ollama_base_url"]
+    url_ok, url_err, is_local = _validate_ollama_base_url(base)
+    if not url_ok:
+        return {"enabled": True, "reachable": False, "version": None, "error": url_err}
+    timeout = httpx.Timeout(2.5, connect=1.5) if is_local else httpx.Timeout(5.0, connect=3.0)
+    headers = _build_ollama_headers(rt.get("ollama_api_key", ""))
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            res = client.get(f"{base}/api/version", headers=headers)
+        if res.status_code == 200:
+            data = res.json() if hasattr(res, "json") else {}
+            return {"enabled": True, "reachable": True, "version": data.get("version")}
+        return {"enabled": True, "reachable": False, "version": None, "error": f"HTTP {res.status_code}"}
+    except Exception as exc:
+        return {"enabled": True, "reachable": False, "version": None, "error": type(exc).__name__}
+
+
 def _ollama_mode(keys: Dict[str, Any]) -> Tuple[str, bool, str, bool]:
     """Return `(mode, url_ok, url_err, is_local)` without making any network requests."""
     if not keys["ollama_enabled"]:
@@ -469,10 +531,37 @@ def is_cloudflare_configured() -> bool:
 DEFAULT_GEMINI_MODELS: Tuple[str, ...] = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 
 
+def _ollama_vision_candidate(keys: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """Return an available/allowlisted Ollama vision model tag without waking remote workers."""
+    rt = keys if keys is not None else _get_runtime_keys()
+    mode, url_ok, _, _ = _ollama_mode(rt)
+    if not rt["ollama_enabled"] or not url_ok:
+        return None
+    if mode == "remote_serverless":
+        for candidate in _remote_ollama_allowlist(rt):
+            if _ollama_model_is_vision(candidate, rt):
+                return candidate
+        return None
+    if mode == "local":
+        probe = _probe_ollama(rt)
+        if not probe.get("reachable"):
+            return None
+        installed = probe.get("installed_models") or []
+        vis_tag = _match_ollama_tag(rt["ollama_vision_model"], installed, allow_family_prefix=False)
+        if vis_tag:
+            return vis_tag
+        for inst in installed:
+            if _ollama_model_is_vision(inst, rt):
+                return inst
+    return None
+
+
 def is_vision_provider_configured() -> bool:
     """Return True when at least one backend image-capable diagnosis provider is configured."""
     keys = _get_runtime_keys()
-    return bool(keys["gemini_key"] or keys["openai_key"] or keys["hf_token"])
+    if keys["gemini_key"] or keys["openai_key"] or keys["hf_token"]:
+        return True
+    return _ollama_vision_candidate(keys) is not None
 
 
 def is_gemini_configured() -> bool:
@@ -714,6 +803,7 @@ def get_ai_engine_status() -> Dict[str, Any]:
                     {
                         "id": mid,
                         "provider": "ollama",
+                        "provider_label": "Ollama",
                         "model": raw_name,
                         "label": label,
                         "description": desc,
@@ -737,6 +827,7 @@ def get_ai_engine_status() -> Dict[str, Any]:
                         {
                             "id": mid,
                             "provider": "ollama",
+                            "provider_label": "Ollama",
                             "model": extra_name,
                             "label": f"Ollama ({extra_name})",
                             "description": "Allowlisted serverless Ollama model (on-demand).",
@@ -751,35 +842,15 @@ def get_ai_engine_status() -> Dict[str, Any]:
                         }
                     )
         else:
+            p_lbl, p_desc, p_vis, p_rec = _format_local_ollama_role_meta(keys["ollama_model"], "primary")
+            s_lbl, s_desc, s_vis, s_rec = _format_local_ollama_role_meta(keys["ollama_reasoning_model"], "secondary")
+            v_lbl, v_desc, v_vis, v_rec = _format_local_ollama_role_meta(keys["ollama_vision_model"], "vision")
+            c_lbl, c_desc, c_vis, c_rec = _format_local_ollama_role_meta(keys["ollama_custom_model"], "custom")
             local_role_defs = [
-                (
-                    keys["ollama_custom_model"],
-                    f"AgroTech Farmer ({keys['ollama_custom_model']})",
-                    "Future custom-trained AgroTech Indian agriculture model.",
-                    False,
-                    False,
-                ),
-                (
-                    keys["ollama_model"],
-                    f"Llama 3.2 3B ({keys['ollama_model']})",
-                    "Fast Ollama model for normal farming questions.",
-                    False,
-                    True,
-                ),
-                (
-                    keys["ollama_reasoning_model"],
-                    f"Llama 3.1 8B ({keys['ollama_reasoning_model']})",
-                    "Detailed agronomic reasoning, planning & comparisons.",
-                    False,
-                    False,
-                ),
-                (
-                    keys["ollama_vision_model"],
-                    f"LLaVA 7B ({keys['ollama_vision_model']})",
-                    "Crop leaf & farm image visual Q&A (Ollama).",
-                    True,
-                    False,
-                ),
+                (keys["ollama_custom_model"], c_lbl, c_desc, c_vis, c_rec),
+                (keys["ollama_model"], p_lbl, p_desc, p_vis, p_rec),
+                (keys["ollama_reasoning_model"], s_lbl, s_desc, s_vis, s_rec),
+                (keys["ollama_vision_model"], v_lbl, v_desc, v_vis, v_rec),
             ]
             for raw_name, label, desc, vision, is_rec in local_role_defs:
                 if mode == "local":
@@ -808,6 +879,7 @@ def get_ai_engine_status() -> Dict[str, Any]:
                     {
                         "id": mid,
                         "provider": "ollama",
+                        "provider_label": "Ollama",
                         "model": effective_name,
                         "label": label,
                         "description": desc,
@@ -832,6 +904,7 @@ def get_ai_engine_status() -> Dict[str, Any]:
                         {
                             "id": mid,
                             "provider": "ollama",
+                            "provider_label": "Ollama",
                             "model": inst_name,
                             "label": f"Ollama ({inst_name})",
                             "description": "Locally installed Ollama model.",
@@ -849,6 +922,7 @@ def get_ai_engine_status() -> Dict[str, Any]:
     for entry in MODEL_CATALOG:
         item = dict(entry)
         avail = _provider_configured(entry["provider"], keys, ollama_probe)
+        item["provider_label"] = "Hugging Face" if entry["provider"] == "huggingface" else entry["provider"].title()
         item["configured"] = avail
         item["available"] = avail
         item["reachable"] = avail
@@ -872,6 +946,7 @@ def get_ai_engine_status() -> Dict[str, Any]:
                 {
                     "id": cid,
                     "provider": prov,
+                    "provider_label": "Hugging Face" if prov == "huggingface" else prov.title(),
                     "model": mod_name,
                     "label": label,
                     "description": f"Configured {prov.title()} model from server environment.",
@@ -1842,6 +1917,9 @@ async def stream_ai_completion(
     hard_deadline = (started_at + total_budget_seconds) if (total_budget_seconds is not None and total_budget_seconds > 0) else None
     last_error: Optional[AIProviderError] = None
     failed_auth_providers = set()
+    primary_provider, primary_model = chain[0]
+    primary_model_id = f"{primary_provider}:{primary_model}"
+    fallback_reasons: List[str] = []
     for idx, (provider, model_name) in enumerate(chain):
         if provider in failed_auth_providers:
             continue
@@ -1937,11 +2015,17 @@ async def stream_ai_completion(
                         provider=provider,
                     )
                 emitted_any = True
+                used_fallback = idx > 0
                 yield {
                     "delta": delta,
                     "provider": provider,
                     "model": model_name,
                     "model_id": f"{provider}:{model_name}",
+                    "used_fallback": used_fallback,
+                    "primary_provider": primary_provider,
+                    "primary_model": primary_model,
+                    "primary_model_id": primary_model_id,
+                    "fallback_reason": (fallback_reasons[0] if (used_fallback and fallback_reasons) else None),
                 }
 
             if emitted_any:
@@ -1952,9 +2036,11 @@ async def stream_ai_completion(
                 status_code=502,
                 provider=provider,
             )
+            fallback_reasons.append(f"{provider}:{model_name} returned an empty response")
             logger.warning("AI provider returned empty output | provider=%s model=%s", provider, model_name)
         except AIProviderError as exc:
             last_error = exc
+            fallback_reasons.append(f"{provider}:{model_name} ({exc.code}): {exc.message}")
             logger.warning(
                 "AI provider attempt failed | provider=%s model=%s code=%s status=%d",
                 provider,
@@ -2000,9 +2086,18 @@ async def generate_ai_completion(
             if not req_clean or req_clean.startswith("ollama:") or req_clean in known_remote:
                 effective_timeout = REMOTE_OLLAMA_NON_STREAM_BUDGET
 
-    async def _collect() -> Dict[str, str]:
+    async def _collect() -> Dict[str, Any]:
         chunks: List[str] = []
-        meta = {"provider": "", "model": "", "model_id": ""}
+        meta: Dict[str, Any] = {
+            "provider": "",
+            "model": "",
+            "model_id": "",
+            "used_fallback": False,
+            "primary_provider": "",
+            "primary_model": "",
+            "primary_model_id": "",
+            "fallback_reason": None,
+        }
         async for event in stream_ai_completion(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
@@ -2017,6 +2112,11 @@ async def generate_ai_completion(
             meta["provider"] = event["provider"]
             meta["model"] = event["model"]
             meta["model_id"] = event["model_id"]
+            meta["used_fallback"] = bool(event.get("used_fallback", False))
+            meta["primary_provider"] = event.get("primary_provider") or event["provider"]
+            meta["primary_model"] = event.get("primary_model") or event["model"]
+            meta["primary_model_id"] = event.get("primary_model_id") or event["model_id"]
+            meta["fallback_reason"] = event.get("fallback_reason")
 
         full_text = "".join(chunks).strip()
         if not full_text:
@@ -2026,6 +2126,11 @@ async def generate_ai_completion(
             "source": meta["provider"],
             "model": meta["model"],
             "model_id": meta["model_id"],
+            "used_fallback": meta["used_fallback"],
+            "primary_provider": meta["primary_provider"],
+            "primary_model": meta["primary_model"],
+            "primary_model_id": meta["primary_model_id"],
+            "fallback_reason": meta["fallback_reason"],
         }
 
     if effective_timeout is not None and effective_timeout > 0:
@@ -2045,15 +2150,72 @@ async def generate_vision_json(
     prompt: str,
     image_bytes: bytes,
     mime_type: str = "image/jpeg",
+    preferred_model: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
-    Structured JSON vision helper for independent Disease Detection (Gemini Vision -> OpenAI Vision).
-    Returns None cleanly if no vision-capable API key is configured.
+    Structured JSON vision helper for Disease Detection (Gemini Vision -> OpenAI Vision -> Ollama LLaVA when enabled).
+    Returns None cleanly if no vision-capable provider is configured or all configured providers fail.
     """
     import base64
 
     keys = _get_runtime_keys()
     b64 = base64.b64encode(image_bytes).decode("ascii")
+
+    async def _try_ollama_vision(target_tag: str) -> Optional[Dict[str, Any]]:
+        url_ok, _, is_local = _validate_ollama_base_url(keys["ollama_base_url"])
+        if not url_ok:
+            return None
+        headers = _build_ollama_headers(
+            keys["ollama_api_key"],
+            content_type_json=True,
+        )
+        req_payload = {
+            "model": target_tag,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": prompt,
+                    "images": [b64],
+                }
+            ],
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.1, "num_predict": 900},
+        }
+        timeout = httpx.Timeout(connect=5.0, read=75.0, write=10.0, pool=5.0) if is_local else httpx.Timeout(
+            connect=REMOTE_OLLAMA_CONNECT_TIMEOUT,
+            read=REMOTE_OLLAMA_READ_TIMEOUT,
+            write=REMOTE_OLLAMA_WRITE_TIMEOUT,
+            pool=REMOTE_OLLAMA_POOL_TIMEOUT,
+        )
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                res = await client.post(
+                    f"{keys['ollama_base_url'].rstrip('/')}/api/chat",
+                    headers=headers,
+                    json=req_payload,
+                )
+            if res.status_code == 200:
+                body = res.json()
+                raw_txt = ((body.get("message") or {}).get("content") if isinstance(body, dict) else "") or ""
+                parsed = extract_json_object(raw_txt)
+                is_valid, reason = _validate_vision_json(parsed)
+                if is_valid and parsed is not None:
+                    parsed["model"] = f"Ollama Vision · {target_tag}"
+                    return parsed
+                logger.warning("Ollama vision invalid JSON output | model=%s reason=%s", target_tag, reason or "malformed_json")
+            else:
+                logger.warning("Ollama vision HTTP error | model=%s status=%d", target_tag, res.status_code)
+        except Exception as exc:
+            logger.warning("Ollama vision JSON call failed | model=%s error=%s", target_tag, type(exc).__name__)
+        return None
+
+    req_clean = (preferred_model or "").strip()
+    if req_clean and (req_clean.lower().startswith("ollama:") or "llava" in req_clean.lower()):
+        ollama_vis = _ollama_vision_candidate(keys)
+        if ollama_vis:
+            return await _try_ollama_vision(ollama_vis)
+        return None
 
     if keys["gemini_key"]:
         gemini_vision_candidates = get_gemini_candidate_models(keys)
@@ -2184,5 +2346,12 @@ async def generate_vision_json(
                 logger.warning("OpenAI vision HTTP error | status=%d", res.status_code)
         except Exception as exc:
             logger.warning("OpenAI vision JSON call failed: %s", type(exc).__name__)
+
+    if keys["ollama_enabled"]:
+        ollama_vis = _ollama_vision_candidate(keys)
+        if ollama_vis:
+            parsed_ol = await _try_ollama_vision(ollama_vis)
+            if parsed_ol is not None:
+                return parsed_ol
 
     return None

@@ -156,8 +156,16 @@ export async function uploadChatAttachment(file) {
   return res.data
 }
 
-function buildFarmerPayload(farmer) {
+function buildFarmerPayload(farmer, mode = 'my_farm') {
   if (!farmer) return null
+  if (mode === 'daily_use') {
+    return {
+      state: farmer.state,
+      district: farmer.district,
+      season: farmer.season,
+      language: farmer.language,
+    }
+  }
   return {
     name: farmer.name,
     state: farmer.state,
@@ -205,6 +213,11 @@ export async function sendMessageStream(
     attachments = [],
     regenerate = false,
     signal = null,
+    allocationId = null,
+    plotId = null,
+    diseaseRecordId = null,
+    healthContext = null,
+    mode = null,
   } = options || {}
 
   const weather = await resolveOptionalWeather(message, farmer)
@@ -213,9 +226,14 @@ export async function sendMessageStream(
     language: language || farmer?.language || 'auto',
     history: history.slice(-16),
     model: selectedModel || undefined,
-    farmer: buildFarmerPayload(farmer),
+    farmer: buildFarmerPayload(farmer, mode || 'my_farm'),
     weather,
+    mode: mode || undefined,
     conversation_id: conversationId || undefined,
+    allocation_id: allocationId || undefined,
+    plot_id: plotId || undefined,
+    disease_record_id: diseaseRecordId || undefined,
+    health_context: healthContext || undefined,
     attachments: attachments.map((att) => ({
       id: att.id,
       kind: att.kind,
@@ -314,6 +332,11 @@ export async function sendMessageStream(
               source: parsed.provider,
               model: parsed.model,
               model_id: parsed.model_id,
+              used_fallback: Boolean(parsed.used_fallback),
+              primary_provider: parsed.primary_provider,
+              primary_model: parsed.primary_model,
+              primary_model_id: parsed.primary_model_id,
+              fallback_reason: parsed.fallback_reason || null,
             })
           }
         } else if (parsed.done && parsed.payload) {
@@ -344,9 +367,18 @@ export async function sendMessage(
   selectedModel = null,
   language = null,
   history = [],
-  preloadedWeather = null
+  preloadedWeather = null,
+  options = {}
 ) {
   const weather = preloadedWeather || (await resolveOptionalWeather(message, farmer))
+  const {
+    conversationId = null,
+    allocationId = null,
+    plotId = null,
+    diseaseRecordId = null,
+    healthContext = null,
+    mode = null,
+  } = options || {}
   const res = await apiClient.post(
     '/api/chat',
     {
@@ -354,10 +386,109 @@ export async function sendMessage(
       language: language || farmer?.language || 'auto',
       history: history.slice(-16),
       model: selectedModel || undefined,
-      farmer: buildFarmerPayload(farmer),
+      farmer: buildFarmerPayload(farmer, mode || 'my_farm'),
       weather,
+      mode: mode || undefined,
+      conversation_id: conversationId || undefined,
+      allocation_id: allocationId || undefined,
+      plot_id: plotId || undefined,
+      disease_record_id: diseaseRecordId || undefined,
+      health_context: healthContext || undefined,
     },
     { headers: getChatHeaders(), timeout: 110000 }
   )
+  return res.data
+}
+
+
+// ── Session 9: Persistent Farm Knowledge, Context Inspector & Confirmed Action Execution ──
+
+export async function getFarmKnowledge(category = null, includeExcluded = true) {
+  const res = await apiClient.get('/api/farm-knowledge', {
+    params: {
+      ...(category ? { category } : {}),
+      include_excluded: includeExcluded,
+    },
+    timeout: 12000,
+  })
+  return res.data
+}
+
+export async function createFarmKnowledgeEntry(payload) {
+  const res = await apiClient.post('/api/farm-knowledge', payload, { timeout: 12000 })
+  return res.data
+}
+
+export async function updateFarmKnowledgeEntry(entryId, payload) {
+  const res = await apiClient.put(`/api/farm-knowledge/${encodeURIComponent(entryId)}`, payload, { timeout: 12000 })
+  return res.data
+}
+
+export async function deleteFarmKnowledgeEntry(entryId) {
+  const res = await apiClient.delete(`/api/farm-knowledge/${encodeURIComponent(entryId)}`, { timeout: 12000 })
+  return res.data
+}
+
+export async function getFarmContextPreview({
+  query = 'farm overview crops tasks harvest budget market',
+  allocationId = null,
+  plotId = null,
+  excludeConversationId = null,
+} = {}) {
+  const res = await apiClient.get('/api/farm-knowledge/context', {
+    params: {
+      query,
+      ...(allocationId ? { allocation_id: allocationId } : {}),
+      ...(plotId ? { plot_id: plotId } : {}),
+      ...(excludeConversationId ? { exclude_conversation_id: excludeConversationId } : {}),
+    },
+    timeout: 15000,
+  })
+  return res.data
+}
+
+export async function executeConfirmedChatAction({ actionType, confirmed, payload = {} }) {
+  const res = await apiClient.post(
+    '/api/farm-knowledge/actions/execute',
+    {
+      action_type: actionType,
+      confirmed: Boolean(confirmed),
+      payload,
+    },
+    { timeout: 15000 }
+  )
+  return res.data
+}
+
+// ── Session 12: Shared Community Knowledge Governance (RAG Only) ──
+
+export async function submitSharedKnowledgeCandidate(payload) {
+  const res = await apiClient.post(
+    '/api/farm-knowledge/shared/submit',
+    {
+      ...payload,
+      confirmed: Boolean(payload?.confirmed),
+    },
+    { timeout: 15000 }
+  )
+  return res.data
+}
+
+export async function getMySharedSubmissions(status = null) {
+  const res = await apiClient.get('/api/farm-knowledge/shared/my-submissions', {
+    params: status ? { status } : undefined,
+    timeout: 12000,
+  })
+  return res.data
+}
+
+export async function getApprovedSharedKnowledge({ cropName = null, category = null } = {}) {
+  const res = await apiClient.get('/api/farm-knowledge/shared/approved', {
+    params: {
+      ...(cropName ? { crop_name: cropName } : {}),
+      ...(category ? { category } : {}),
+    },
+    timeout: 12000,
+  })
   return res.data
 }

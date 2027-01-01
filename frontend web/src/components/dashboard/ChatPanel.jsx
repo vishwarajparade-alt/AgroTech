@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   AlertCircle,
+  BookOpen,
   Bot,
+  Bug,
   Camera,
   Check,
+  CheckCircle2,
   ChevronDown,
   Copy,
   ExternalLink,
@@ -37,21 +41,32 @@ import {
 } from 'lucide-react'
 import {
   clearAllConversations,
+  createFarmKnowledgeEntry,
   deleteConversation,
+  deleteFarmKnowledgeEntry,
+  executeConfirmedChatAction,
   extractChatErrorMessage,
   getChatEngineStatus,
   getConversation,
+  getFarmContextPreview,
+  getFarmKnowledge,
+  getMySharedSubmissions,
   getVoiceStatus,
   listConversations,
   renameConversation,
   sendMessageStream,
   submitMessageFeedback,
+  submitSharedKnowledgeCandidate,
   transcribeVoice,
+  updateFarmKnowledgeEntry,
   uploadChatAttachment,
 } from '../../services/chatService.js'
+import { analyzeLeafImage, getDiseaseHistory } from '../../services/diseaseService.js'
+import { getFarmDashboardSummary } from '../../services/farmerService.js'
 import ComparisonCard, { FormattedMessageContent } from './ComparisonCard.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
 import { useLanguage } from '../../context/LanguageContext.jsx'
+import { APP_MODES, useAppMode } from '../../context/AppModeContext.jsx'
 
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 const ALLOWED_IMAGE_EXT = /\.(jpe?g|png|webp|gif)$/i
@@ -80,8 +95,8 @@ const UI_COPY = {
     welcomeTitle: 'How can I help your farm today?',
     welcomeSub:
       'Ask anything about crops, soil, fertilizers, irrigation, weather, market prices, government schemes, or general farming.',
-    inputPlaceholder: 'Message AgroTech AI… (Shift+Enter for new line)',
-    thinking: (label) => `AgroTech AI (${label || 'Cloud AI'}) is thinking…`,
+    inputPlaceholder: 'AgroTech Guide',
+    thinking: (label) => `AgroTech Guide (${label || 'Cloud AI'}) is thinking…`,
     copy: 'Copy',
     copied: 'Copied',
     regenerate: 'Regenerate',
@@ -108,8 +123,8 @@ const UI_COPY = {
     confirmClear: 'सभी हटाने की पुष्टि करें?',
     welcomeTitle: 'आज मैं आपकी खेती में क्या मदद कर सकता हूँ?',
     welcomeSub: 'फसल, मिट्टी, खाद, सिंचाई, मौसम, मंडी भाव, सरकारी योजनाएं या कोई भी सवाल पूछें।',
-    inputPlaceholder: 'AgroTech AI से सवाल पूछें…',
-    thinking: (label) => `AgroTech AI (${label || 'Cloud AI'}) सोच रहा है…`,
+    inputPlaceholder: 'AgroTech Guide',
+    thinking: (label) => `AgroTech Guide (${label || 'Cloud AI'}) सोच रहा है…`,
     copy: 'कॉपी',
     copied: 'कॉपी हुआ',
     regenerate: 'फिर से बनाएं',
@@ -135,8 +150,8 @@ const UI_COPY = {
     confirmClear: 'सर्व पुसण्याची खात्री करा?',
     welcomeTitle: 'आज मी तुमच्या शेतीसाठी कशी मदत करू शकतो?',
     welcomeSub: 'पीक, जमीन, खत, सिंचन, हवामान, बाजारभाव, सरकारी योजना किंवा कोणताही प्रश्न विचारा.',
-    inputPlaceholder: 'AgroTech AI ला प्रश्न विचारा…',
-    thinking: (label) => `AgroTech AI (${label || 'Cloud AI'}) विचार करत आहे…`,
+    inputPlaceholder: 'AgroTech Guide',
+    thinking: (label) => `AgroTech Guide (${label || 'Cloud AI'}) विचार करत आहे…`,
     copy: 'कॉपी',
     copied: 'कॉपी केले',
     regenerate: 'पुन्हा उत्तर द्या',
@@ -213,6 +228,8 @@ function MessageRow({
   onRegenerate,
   onFeedback,
   onSuggestionClick,
+  onConfirmAction,
+  actionLoadingId,
 }) {
   const isUser = msg.role === 'user'
   const [copied, setCopied] = useState(false)
@@ -328,11 +345,19 @@ function MessageRow({
             <div className="flex flex-wrap items-center gap-1.5">
               {msg.model && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-emerald/10 px-2 py-0.5 text-[10px] font-semibold text-agri">
-                  <Sparkles className="h-2.5 w-2.5" /> {msg.model}
+                  <Sparkles className="h-2.5 w-2.5" /> {msg.source ? `${msg.source} · ${msg.model}` : msg.model}
+                </span>
+              )}
+              {msg.usedFallback && (
+                <span
+                  title={msg.fallbackReason || 'Primary AI provider was unavailable; switched safely before streaming started.'}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300"
+                >
+                  Fallback{msg.primaryModel ? ` (primary: ${msg.primaryModel})` : ''}
                 </span>
               )}
               {Array.isArray(msg.sources) &&
-                msg.sources.slice(0, 2).map((src, i) => (
+                msg.sources.slice(0, 3).map((src, i) => (
                   <span
                     key={i}
                     className="rounded-md border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-0.5 text-[10px] text-ink-soft"
@@ -340,6 +365,16 @@ function MessageRow({
                     {src}
                   </span>
                 ))}
+              {msg.farmContext?.used_knowledge_count > 0 && (
+                <span className="rounded-md border border-emerald/25 bg-emerald/10 px-2 py-0.5 text-[10px] font-semibold text-agri">
+                  Farm Knowledge ({msg.farmContext.used_knowledge_count})
+                </span>
+              )}
+              {msg.farmContext?.memory_snippets_count > 0 && (
+                <span className="rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] text-ink-soft">
+                  Prior Memory ({msg.farmContext.memory_snippets_count})
+                </span>
+              )}
             </div>
 
             {!msg.streaming && (
@@ -392,6 +427,43 @@ function MessageRow({
                 </button>
               </div>
             )}
+          </div>
+        )}
+
+        {!isUser && !msg.streaming && !msg.isError && msg.farmContext?.missing_items?.length > 0 && (
+          <div className="mt-2 rounded-xl border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[11px] text-ink-soft">
+            <span className="font-bold text-amber-700 dark:text-amber-300">Unavailable / Missing Farm Data: </span>
+            {msg.farmContext.missing_items.slice(0, 2).join(' · ')}
+          </div>
+        )}
+
+        {!isUser && !msg.streaming && !msg.isError && msg.farmContext?.proposed_action && (
+          <div className="mt-2 rounded-xl border border-emerald/30 bg-emerald/8 p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-agri">
+                  {msg.farmContext.proposed_action.executed
+                    ? 'Confirmed Action Completed'
+                    : `Action Confirmation Required: ${msg.farmContext.proposed_action.title}`}
+                </p>
+                <p className="mt-0.5 text-[11px] text-ink-soft">
+                  {msg.farmContext.proposed_action.executed
+                    ? msg.farmContext.proposed_action.resultMessage
+                    : msg.farmContext.proposed_action.description}
+                </p>
+              </div>
+              {!msg.farmContext.proposed_action.executed && (
+                <button
+                  type="button"
+                  disabled={actionLoadingId === msg.id}
+                  onClick={() => onConfirmAction?.(msg, msg.farmContext.proposed_action)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-forest to-emerald px-3 py-1.5 text-[11px] font-bold text-white shadow-xs disabled:opacity-60"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {actionLoadingId === msg.id ? 'Saving…' : 'Confirm & Execute'}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -514,6 +586,8 @@ const isModelSelectable = (m) => Boolean(m?.available || m?.on_demand)
 export default function ChatPanel() {
   const { user } = useAuth()
   const { lang } = useLanguage()
+  const { appMode, isDailyUse, setAppMode } = useAppMode()
+  const location = useLocation()
   const activeLangKey = lang === 'mr' ? 'Marathi' : lang === 'hi' ? 'Hindi' : 'English'
 
   const [selectedLanguage, setSelectedLanguage] = useState(() => {
@@ -552,6 +626,31 @@ export default function ChatPanel() {
   const [engineStatus, setEngineStatus] = useState(null)
   const [selectedModel, setSelectedModel] = useState('')
   const [checkingEngine, setCheckingEngine] = useState(false)
+
+  // Session 6 + Session 9 Farm Plots, Allocations, Health & Persistent Knowledge State
+  const [farmPlots, setFarmPlots] = useState([])
+  const [farmAllocations, setFarmAllocations] = useState([])
+  const [diseaseHistory, setDiseaseHistory] = useState([])
+  const [activeAllocationId, setActiveAllocationId] = useState('')
+  const [activePlotId, setActivePlotId] = useState('')
+  const [activeDiseaseRecordId, setActiveDiseaseRecordId] = useState('')
+  const [activeHealthContext, setActiveHealthContext] = useState(null)
+  const [screeningImage, setScreeningImage] = useState(false)
+
+  // Session 9 Farm Knowledge & Context Drawer State
+  const [knowledgeDrawerOpen, setKnowledgeDrawerOpen] = useState(false)
+  const [farmKnowledge, setFarmKnowledge] = useState([])
+  const [knowledgePreview, setKnowledgePreview] = useState(null)
+  const [knowledgeSaving, setKnowledgeSaving] = useState(false)
+  const [knowledgeMsg, setKnowledgeMsg] = useState('')
+  const [fkCategory, setFkCategory] = useState('preferred_crop')
+  const [fkTitle, setFkTitle] = useState('')
+  const [fkValue, setFkValue] = useState('')
+  const [fkCropName, setFkCropName] = useState('')
+  const [editingFkId, setEditingFkId] = useState(null)
+  const [actionLoadingId, setActionLoadingId] = useState(null)
+  const [sharedSubmissions, setSharedSubmissions] = useState([])
+  const [shareToCommunity, setShareToCommunity] = useState(false)
 
   // ChatGPT-style "+" attachment popup state
   const [plusOpen, setPlusOpen] = useState(false)
@@ -631,10 +730,52 @@ export default function ChatPanel() {
     getVoiceStatus().catch(() => {})
   }, [loadEngineStatus])
 
-  // Reload isolated conversation list when user auth identity changes
+  // Reload isolated conversation list & optional crop health context when user auth or mode changes
   useEffect(() => {
     refreshConversations(historySearch)
-  }, [user?.email, historySearch, refreshConversations])
+    const hasToken = Boolean(typeof window !== 'undefined' && localStorage.getItem('agrotech_token'))
+    if (!isDailyUse && (user || hasToken)) {
+      getFarmDashboardSummary()
+        .then((sum) => {
+          setFarmPlots(Array.isArray(sum?.plots) ? sum.plots : [])
+          setFarmAllocations(Array.isArray(sum?.allocations) ? sum.allocations : [])
+        })
+        .catch(() => {
+          setFarmPlots([])
+          setFarmAllocations([])
+        })
+      getDiseaseHistory({ limit: 10 })
+        .then((res) => setDiseaseHistory(Array.isArray(res?.records) ? res.records : []))
+        .catch(() => setDiseaseHistory([]))
+      getFarmKnowledge()
+        .then((res) => setFarmKnowledge(Array.isArray(res?.entries) ? res.entries : []))
+        .catch(() => setFarmKnowledge([]))
+    } else {
+      setFarmPlots([])
+      setFarmAllocations([])
+      setDiseaseHistory([])
+      setFarmKnowledge([])
+    }
+  }, [user, isDailyUse, historySearch, refreshConversations])
+
+  // Apply crop health context handed off from DiseaseDetectionPage
+  useEffect(() => {
+    const st = location.state
+    if (!st) return
+    if (st.allocationId) setActiveAllocationId(st.allocationId)
+    if (st.plotId) setActivePlotId(st.plotId)
+    if (st.diseaseRecordId) setActiveDiseaseRecordId(st.diseaseRecordId)
+    if (st.healthContext) setActiveHealthContext(st.healthContext)
+    if (st.suggestedPrompt) setInput((prev) => prev || st.suggestedPrompt)
+    if (st.conversationId) {
+      getConversation(st.conversationId)
+        .then((conv) => {
+          setActiveConvId(conv.id)
+          setMessages(Array.isArray(conv.messages) ? conv.messages : [])
+        })
+        .catch(() => {})
+    }
+  }, [location.state])
 
   useEffect(() => {
     if (messages.length > 0) {
@@ -736,7 +877,7 @@ export default function ChatPanel() {
       try {
         const uploaded = await uploadChatAttachment(file)
         const previewUrl = isImage ? URL.createObjectURL(file) : null
-        setPendingAttachments((prev) => [...prev.slice(-3), { ...uploaded, previewUrl }])
+        setPendingAttachments((prev) => [...prev.slice(-3), { ...uploaded, previewUrl, rawFile: isImage ? file : null }])
         if (uploaded.kind === 'image') {
           const selectableVision = (engineStatus?.models || []).find((m) => isModelSelectable(m) && m.supports_vision)
           const currentMeta = (engineStatus?.models || []).find((m) => m.id === selectedModel)
@@ -760,6 +901,61 @@ export default function ChatPanel() {
       }
       return prev.filter((a) => a.id !== attId)
     })
+  }
+
+  const runAttachedImageDiseaseScreen = async (att) => {
+    if (!att?.rawFile || screeningImage) return
+    setScreeningImage(true)
+    setAttachmentError('')
+    try {
+      const alloc = farmAllocations.find((a) => a.id === activeAllocationId)
+      const cropName = alloc?.cropName || activeHealthContext?.crop || user?.currentCrop || ''
+      const res = await analyzeLeafImage(
+        att.rawFile,
+        cropName,
+        selectedLanguage === 'auto' ? activeLangKey : selectedLanguage,
+        {},
+        { allocationId: activeAllocationId || null, plotId: activePlotId || null }
+      )
+      setActiveHealthContext(res)
+      if (res?.record_id) {
+        setActiveDiseaseRecordId(res.record_id)
+        getDiseaseHistory({ limit: 10 })
+          .then((h) => setDiseaseHistory(Array.isArray(h?.records) ? h.records : []))
+          .catch(() => {})
+      }
+      const altText = Array.isArray(res?.alternative_causes) && res.alternative_causes.length
+        ? `\n- **Alternative causes to check:** ${res.alternative_causes.slice(0, 3).join('; ')}`
+        : ''
+      const provText = res?.provenance?.reference_name
+        ? `\n- **Reference source:** ${res.provenance.reference_name}`
+        : ''
+      const summaryMd = res?.found
+        ? `**Preliminary Crop Disease Screening (Not a confirmed diagnosis):**\n- **Possible issue:** ${res.disease}\n- **Crop:** ${res.crop || cropName || 'Not specified'}${res.confidence != null ? ` (${res.confidence}% model estimate)` : ''}\n- **Summary:** ${res.explanation || ''}${altText}${provText}\n\nAsk a follow-up question below (e.g., spread prevention or next field step).`
+        : `**Crop Image Screening Result:**\n- **Status:** ${res?.message || 'Image needs a clearer shot or symptom details.'}\n- **Notes:** ${res?.explanation || ''}${altText}`
+      setMessages((curr) => [
+        ...curr,
+        {
+          id: `dis_screen_${Date.now()}`,
+          role: 'assistant',
+          content: summaryMd,
+          source: 'disease_screening',
+          model: res?.detectedVia || 'Crop Disease Vision',
+          sources: ['Crop Health Screening'],
+          suggestions: [
+            'How do I prevent this from spreading?',
+            'What is the next recommended field step?',
+            'Could this be nutrient deficiency or pest injury instead?',
+          ],
+          feedback: 'none',
+          streaming: false,
+        },
+      ])
+    } catch (err) {
+      setAttachmentError(extractChatErrorMessage(err, 'Could not run crop disease screening right now.'))
+    } finally {
+      setScreeningImage(false)
+    }
   }
 
   const stopGeneration = () => {
@@ -837,6 +1033,10 @@ export default function ChatPanel() {
                 content: partialText,
                 source: streamMeta?.source,
                 model: streamMeta?.model || selectedModel,
+                usedFallback: Boolean(streamMeta?.used_fallback),
+                primaryProvider: streamMeta?.primary_provider || null,
+                primaryModel: streamMeta?.primary_model || null,
+                fallbackReason: streamMeta?.fallback_reason || null,
                 streaming: true,
               },
             ])
@@ -851,6 +1051,11 @@ export default function ChatPanel() {
           attachments: usedAttachments,
           regenerate,
           signal: controller.signal,
+          mode: appMode,
+          allocationId: isDailyUse ? null : (activeAllocationId || null),
+          plotId: isDailyUse ? null : (activePlotId || null),
+          diseaseRecordId: activeDiseaseRecordId || null,
+          healthContext: activeHealthContext || null,
         }
       )
 
@@ -865,6 +1070,11 @@ export default function ChatPanel() {
         source: response.source,
         model: response.model || selectedModel,
         model_id: response.model_id,
+        usedFallback: Boolean(response.used_fallback),
+        primaryProvider: response.primary_provider || null,
+        primaryModel: response.primary_model || null,
+        fallbackReason: response.fallback_reason || null,
+        farmContext: response.farm_context || null,
         feedback: 'none',
         streaming: false,
       }
@@ -932,6 +1142,151 @@ export default function ChatPanel() {
     try {
       await navigator.clipboard.writeText(String(text || ''))
     } catch { /* ignore */ }
+  }
+
+  const openKnowledgeDrawer = async () => {
+    setKnowledgeDrawerOpen(true)
+    setKnowledgeMsg('')
+    try {
+      const [kRes, cRes, sRes] = await Promise.all([
+        getFarmKnowledge(),
+        getFarmContextPreview({
+          query: input.trim() || 'farm overview crops tasks harvest budget market',
+          allocationId: activeAllocationId || null,
+          plotId: activePlotId || null,
+          excludeConversationId: activeConvId || null,
+        }),
+        getMySharedSubmissions().catch(() => ({ submissions: [] })),
+      ])
+      setFarmKnowledge(Array.isArray(kRes?.entries) ? kRes.entries : [])
+      setKnowledgePreview(cRes || null)
+      setSharedSubmissions(Array.isArray(sRes?.submissions) ? sRes.submissions : [])
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const handleSaveKnowledgeForm = async (e) => {
+    e.preventDefault()
+    if (!fkTitle.trim() || !fkValue.trim()) {
+      setKnowledgeMsg('Enter both title and value to save.')
+      return
+    }
+    setKnowledgeSaving(true)
+    setKnowledgeMsg('')
+    try {
+      const res = editingFkId
+        ? await updateFarmKnowledgeEntry(editingFkId, {
+            category: fkCategory,
+            title: fkTitle.trim(),
+            value: fkValue.trim(),
+            crop_name: fkCropName.trim() || null,
+            plot_id: activePlotId || null,
+            confirmed: true,
+          })
+        : await createFarmKnowledgeEntry({
+            category: fkCategory,
+            title: fkTitle.trim(),
+            value: fkValue.trim(),
+            crop_name: fkCropName.trim() || null,
+            plot_id: activePlotId || null,
+            include_in_ai_context: true,
+            confirmed: true,
+            origin: 'farmer_entered',
+          })
+      setFarmKnowledge(Array.isArray(res?.entries) ? res.entries : [])
+      if (shareToCommunity && !editingFkId) {
+        const subRes = await submitSharedKnowledgeCandidate({
+          category: fkCategory,
+          title: fkTitle.trim(),
+          content: fkValue.trim(),
+          crop_name: fkCropName.trim() || null,
+          language: selectedLanguage === 'auto' ? 'English' : selectedLanguage,
+          source_type: 'farmer_tip',
+          confirmed: true,
+        })
+        if (subRes?.candidate) {
+          setSharedSubmissions((prev) => [subRes.candidate, ...prev])
+        }
+        setShareToCommunity(false)
+        setKnowledgeMsg('Saved to Farm Knowledge & submitted anonymized candidate for Admin RAG review.')
+      } else {
+        setKnowledgeMsg('Saved confirmed farm knowledge.')
+      }
+      setFkTitle('')
+      setFkValue('')
+      setFkCropName('')
+      setEditingFkId(null)
+    } catch (err) {
+      setKnowledgeMsg(extractChatErrorMessage(err, 'Could not save knowledge entry.'))
+    } finally {
+      setKnowledgeSaving(false)
+    }
+  }
+
+  const handleToggleKnowledgeInclusion = async (entry) => {
+    setKnowledgeSaving(true)
+    try {
+      const res = await updateFarmKnowledgeEntry(entry.id, {
+        include_in_ai_context: !entry.include_in_ai_context,
+        confirmed: true,
+      })
+      setFarmKnowledge(Array.isArray(res?.entries) ? res.entries : [])
+    } catch (err) {
+      setKnowledgeMsg(extractChatErrorMessage(err, 'Could not update AI exclusion setting.'))
+    } finally {
+      setKnowledgeSaving(false)
+    }
+  }
+
+  const handleDeleteKnowledge = async (entryId) => {
+    setKnowledgeSaving(true)
+    try {
+      const res = await deleteFarmKnowledgeEntry(entryId)
+      setFarmKnowledge(Array.isArray(res?.entries) ? res.entries : [])
+    } catch (err) {
+      setKnowledgeMsg(extractChatErrorMessage(err, 'Could not delete entry.'))
+    } finally {
+      setKnowledgeSaving(false)
+    }
+  }
+
+  const handleConfirmChatAction = async (msg, proposedAction) => {
+    if (!proposedAction || actionLoadingId) return
+    setActionLoadingId(msg.id)
+    try {
+      const res = await executeConfirmedChatAction({
+        actionType: proposedAction.action_type,
+        confirmed: true,
+        payload: proposedAction.payload || {},
+      })
+      setMessages((curr) =>
+        curr.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                farmContext: {
+                  ...m.farmContext,
+                  proposed_action: {
+                    ...proposedAction,
+                    executed: true,
+                    resultMessage: res?.message || 'Action confirmed and saved.',
+                  },
+                },
+              }
+            : m
+        )
+      )
+      if (proposedAction.action_type === 'save_knowledge') {
+        getFarmKnowledge()
+          .then((k) => setFarmKnowledge(Array.isArray(k?.entries) ? k.entries : []))
+          .catch(() => {})
+      }
+    } catch (err) {
+      setAttachmentError(extractChatErrorMessage(err, 'Could not execute confirmed action.'))
+    } finally {
+      setActionLoadingId(null)
+    }
   }
 
   const handleFeedback = async (msg, nextRating) => {
@@ -1037,15 +1392,19 @@ export default function ChatPanel() {
   const groupedConversations = useMemo(() => groupConversationsByDate(conversations), [conversations])
   const models = engineStatus?.models || []
   const activeModelMeta = models.find((m) => m.id === selectedModel)
-  const isAiConfigured = Boolean(engineStatus?.configured)
+  const isBackendOffline = Boolean(engineStatus?.status_error)
+  const isAiConfigured = Boolean(engineStatus?.configured) && !isBackendOffline
   const ollamaInfo = engineStatus?.providers?.ollama
-  const statusPillLabel = !isAiConfigured
+  const statusPillLabel = isBackendOffline
+    ? 'Backend Offline'
+    : !isAiConfigured
     ? 'Setup Needed'
     : ollamaInfo?.mode === 'remote_serverless' && engineStatus?.active_primary_provider === 'ollama'
     ? 'Serverless Ollama'
     : ollamaInfo?.mode === 'local' && ollamaInfo?.reachable && engineStatus?.active_primary_provider === 'ollama'
     ? 'Ollama Ready'
     : 'Cloud AI Ready'
+  const activeProviderDisplay = activeModelMeta?.provider_label || (activeModelMeta?.provider ? activeModelMeta.provider.toUpperCase() : '')
   const activeLanguageLabel =
     LANGUAGE_OPTIONS.find((o) => o.value === selectedLanguage)?.label || selectedLanguage
 
@@ -1255,7 +1614,12 @@ export default function ChatPanel() {
 
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                <span className="font-display text-sm font-bold text-ink truncate">AgroTech AI</span>
+                <span className="font-display text-sm font-bold text-ink truncate">
+                  AgroTech Guide
+                </span>
+                <span className="hidden rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] font-bold text-ink-soft sm:inline-flex">
+                  {isDailyUse ? 'Daily Use' : 'My Farm'}
+                </span>
                 <span
                   className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
                     isAiConfigured
@@ -1271,7 +1635,11 @@ export default function ChatPanel() {
                   {statusPillLabel}
                 </span>
               </div>
-              <p className="hidden text-[11px] text-ink-soft sm:block truncate">{copy.brandSub}</p>
+              <p className="hidden text-[11px] text-ink-soft sm:block truncate">
+                {isDailyUse
+                  ? 'Daily Use · General agricultural help (private farm records excluded)'
+                  : 'My Farm · Personalized guidance grounded in your verified farm records & RAG'}
+              </p>
             </div>
           </div>
 
@@ -1281,15 +1649,23 @@ export default function ChatPanel() {
               icon={Sparkles}
               label="AI Model"
               value={selectedModel}
-              displayText={activeModelMeta?.label || 'No Model Ready'}
+              displayText={
+                isBackendOffline
+                  ? 'Backend Unreachable'
+                  : activeModelMeta
+                  ? `${activeProviderDisplay}: ${activeModelMeta.label}`
+                  : 'No Model Ready'
+              }
               options={
-                models.length === 0
+                isBackendOffline
+                  ? [{ value: '', label: 'Backend server unreachable', sub: 'Start FastAPI on port 8000 (`npm run dev`) to inspect local Ollama & cloud models', badge: 'Offline', disabled: true }]
+                  : models.length === 0
                   ? [{ value: '', label: 'No AI models configured', sub: 'Start local Ollama or set GEMINI_API_KEY / OPENAI_API_KEY / HF_TOKEN', disabled: true }]
                   : models.map((m) => ({
                       value: m.id,
                       label: m.label,
-                      sub: m.description,
-                      badge: m.status_label || (m.available ? 'Ready' : m.on_demand ? 'On-demand' : 'Key missing'),
+                      sub: `${m.provider_label || m.provider?.toUpperCase() || 'AI'} · ${m.model} — ${m.description}`,
+                      badge: m.status_label || (m.available ? 'Ready' : m.on_demand ? 'On-demand' : 'Unavailable'),
                       disabled: !isModelSelectable(m),
                     }))
               }
@@ -1321,13 +1697,334 @@ export default function ChatPanel() {
           </div>
         </div>
 
-        {/* Unconfigured AI Warning Banner (only shown when zero AI keys are active on backend) */}
+        {/* Mode Notice in Daily Use OR Farm Context Selector in My Farm */}
+        {isDailyUse ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--app-border)] bg-[var(--app-bg)]/60 px-3 py-2 text-xs sm:px-5">
+            <span className="text-[11px] text-ink-soft">
+              <strong className="font-semibold text-ink">Daily Use mode:</strong> Asking general farming questions without loading private farm records.
+            </span>
+            <button
+              type="button"
+              onClick={() => setAppMode(APP_MODES.MY_FARM)}
+              className="rounded-lg border border-emerald/30 bg-emerald/10 px-2.5 py-1 text-[11px] font-bold text-agri hover:bg-emerald/15"
+            >
+              Switch to My Farm
+            </button>
+          </div>
+        ) : (user || farmPlots.length > 0 || farmAllocations.length > 0 || diseaseHistory.length > 0 || activeHealthContext) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--app-border)] bg-[var(--app-bg)]/60 px-3 py-2 text-xs sm:px-5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 font-bold text-agri">
+                <Sprout className="h-3.5 w-3.5" /> Farm AI Context:
+              </span>
+              {farmPlots.length > 0 && (
+                <select
+                  value={activePlotId}
+                  onChange={(e) => {
+                    const pid = e.target.value
+                    setActivePlotId(pid)
+                    if (pid && activeAllocationId) {
+                      const cur = farmAllocations.find((a) => a.id === activeAllocationId)
+                      if (cur && cur.plotId !== pid) setActiveAllocationId('')
+                    }
+                  }}
+                  aria-label="Select plot context"
+                  className="rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px] text-ink"
+                >
+                  <option value="">All Plots</option>
+                  {farmPlots.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.plotName} ({p.acres} ac)
+                    </option>
+                  ))}
+                </select>
+              )}
+              {farmAllocations.length > 0 && (
+                <select
+                  value={activeAllocationId}
+                  onChange={(e) => {
+                    const aid = e.target.value
+                    setActiveAllocationId(aid)
+                    const match = farmAllocations.find((a) => a.id === aid)
+                    setActivePlotId(match?.plotId || '')
+                  }}
+                  aria-label="Select crop context"
+                  className="rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px] text-ink"
+                >
+                  <option value="">All Farm Crops</option>
+                  {farmAllocations.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.cropName}{a.plotName ? ` · ${a.plotName}` : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {diseaseHistory.length > 0 && (
+                <select
+                  value={activeDiseaseRecordId}
+                  onChange={(e) => {
+                    const rid = e.target.value
+                    setActiveDiseaseRecordId(rid)
+                    const rec = diseaseHistory.find((r) => r.id === rid) || null
+                    setActiveHealthContext(rec)
+                    if (rec?.allocation_id) setActiveAllocationId(rec.allocation_id)
+                    if (rec?.plot_id) setActivePlotId(rec.plot_id)
+                  }}
+                  aria-label="Select past diagnosis record"
+                  className="max-w-[200px] rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-[11px] text-ink"
+                >
+                  <option value="">Link Past Diagnosis</option>
+                  {diseaseHistory.map((rec) => (
+                    <option key={rec.id} value={rec.id}>
+                      {rec.crop || 'Crop'} · {rec.disease} ({String(rec.diagnosis_date || '').slice(0, 10)})
+                    </option>
+                  ))}
+                </select>
+              )}
+              {activeHealthContext && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald/12 px-2.5 py-0.5 text-[11px] font-semibold text-agri">
+                  <Bug className="h-3 w-3" /> {activeHealthContext.crop || 'Crop'} — {activeHealthContext.disease || activeHealthContext.message || 'Screening'}
+                  <button
+                    type="button"
+                    onClick={() => { setActiveDiseaseRecordId(''); setActiveHealthContext(null) }}
+                    className="text-ink-soft hover:text-danger"
+                    aria-label="Clear linked diagnosis"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              )}
+            </div>
+
+            {user && (
+              <button
+                type="button"
+                onClick={openKnowledgeDrawer}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald/30 bg-emerald/10 px-2.5 py-1 text-[11px] font-bold text-agri hover:bg-emerald/15"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                Saved Knowledge ({farmKnowledge.filter((k) => k.include_in_ai_context !== false).length})
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Session 9 Persistent Farm Knowledge & Live Context Drawer */}
+        <AnimatePresence>
+          {knowledgeDrawerOpen && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              className="overflow-hidden border-b border-[var(--app-border)] bg-[var(--app-bg)]/90"
+            >
+              <div className="max-h-[420px] overflow-y-auto p-4 text-xs space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-display text-sm font-bold text-ink">Persistent Farm Knowledge &amp; AI Context</p>
+                    <p className="text-[11px] text-ink-soft">
+                      Only farmer-confirmed facts are saved here. Unconfirmed AI suggestions or past conversation snippets never overwrite your records.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setKnowledgeDrawerOpen(false)}
+                    className="rounded-lg border border-[var(--app-border)] p-1 text-ink-soft hover:text-ink"
+                    aria-label="Close farm knowledge panel"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveKnowledgeForm} className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                  <select
+                    value={fkCategory}
+                    onChange={(e) => setFkCategory(e.target.value)}
+                    className="sm:col-span-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs text-ink"
+                  >
+                    <option value="preferred_crop">Preferred Crop</option>
+                    <option value="variety">Crop Variety</option>
+                    <option value="irrigation">Irrigation Setup</option>
+                    <option value="acreage">Acreage Note</option>
+                    <option value="location">District / Zone Note</option>
+                    <option value="confirmed_decision">Confirmed Decision</option>
+                    <option value="crop_observation">Crop Observation</option>
+                    <option value="preference">Farming Preference</option>
+                    <option value="soil">Soil Observation</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={fkTitle}
+                    onChange={(e) => setFkTitle(e.target.value)}
+                    placeholder="Title (e.g. Drip Feeder Line)"
+                    className="sm:col-span-3 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs text-ink"
+                  />
+                  <input
+                    type="text"
+                    value={fkValue}
+                    onChange={(e) => setFkValue(e.target.value)}
+                    placeholder="Verified detail (e.g. Soybean JS-335 irrigated 4hr weekly)"
+                    className="sm:col-span-4 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1.5 text-xs text-ink"
+                  />
+                  <button
+                    type="submit"
+                    disabled={knowledgeSaving}
+                    className="sm:col-span-2 rounded-lg bg-gradient-to-r from-forest to-emerald px-3 py-1.5 text-xs font-bold text-white shadow-xs disabled:opacity-60"
+                  >
+                    {editingFkId ? 'Save Edit' : 'Confirm & Save'}
+                  </button>
+                  {!editingFkId && (
+                    <label className="sm:col-span-12 flex items-center gap-2 pt-1 text-[11px] text-ink-soft">
+                      <input
+                        type="checkbox"
+                        checked={shareToCommunity}
+                        onChange={(e) => setShareToCommunity(e.target.checked)}
+                        className="rounded border-[var(--app-border)] accent-emerald-600"
+                      />
+                      <span>
+                        Also submit an anonymized copy for Admin review (community RAG only — private names, village, phone &amp; plots are stripped; never retrains base AI weights).
+                      </span>
+                    </label>
+                  )}
+                </form>
+
+                {sharedSubmissions.length > 0 && (
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-2.5 text-[11px]">
+                    <p className="font-bold text-ink">My Community RAG Submissions ({sharedSubmissions.length})</p>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {sharedSubmissions.slice(0, 4).map((sub) => (
+                        <span
+                          key={sub.id}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px]"
+                        >
+                          <strong className="truncate max-w-[140px]">{sub.title}</strong>
+                          <span className="uppercase text-agri">{sub.status}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {knowledgeMsg && <p className="text-[11px] font-semibold text-agri">{knowledgeMsg}</p>}
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                      Saved Entries ({farmKnowledge.length})
+                    </p>
+                    {farmKnowledge.length === 0 ? (
+                      <p className="rounded-lg border border-dashed border-[var(--app-border)] p-3 text-[11px] text-ink-soft">
+                        No persistent farm knowledge saved yet.
+                      </p>
+                    ) : (
+                      farmKnowledge.map((entry) => (
+                        <div
+                          key={entry.id}
+                          className="flex items-start justify-between gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-ink truncate">
+                              {entry.title}
+                              <span className="ml-1.5 rounded bg-emerald/10 px-1.5 py-0.5 text-[10px] font-semibold text-agri">
+                                {entry.category}
+                              </span>
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-ink-soft">{entry.value}</p>
+                            <p className="mt-1 text-[10px] text-ink-soft">
+                              {entry.source_type === 'confirmed_decision' ? 'Confirmed Decision' : 'Farmer-Entered'} · {String(entry.updated_at || '').slice(0, 10)}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleKnowledgeInclusion(entry)}
+                              title={entry.include_in_ai_context !== false ? 'Included in AI context (click to exclude)' : 'Excluded from AI context (click to include)'}
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                                entry.include_in_ai_context !== false
+                                  ? 'border-emerald/30 bg-emerald/10 text-agri'
+                                  : 'border-amber-300 bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {entry.include_in_ai_context !== false ? 'Active' : 'Excluded'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingFkId(entry.id)
+                                setFkCategory(entry.category || 'preference')
+                                setFkTitle(entry.title || '')
+                                setFkValue(entry.value || '')
+                                setFkCropName(entry.crop_name || '')
+                              }}
+                              aria-label="Edit farm knowledge entry"
+                              className="rounded p-1 text-ink-soft hover:text-agri"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteKnowledge(entry.id)}
+                              aria-label="Delete farm knowledge entry"
+                              className="rounded p-1 text-ink-soft hover:text-danger"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                      Active Scoped Sources &amp; Gaps
+                    </p>
+                    {knowledgePreview ? (
+                      <div className="space-y-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-[11px]">
+                        <div className="flex flex-wrap gap-1">
+                          {(knowledgePreview.provenance_items || []).map((pi, idx) => (
+                            <span
+                              key={idx}
+                              className="rounded-md border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0.5 text-[10px] font-semibold text-ink"
+                            >
+                              {pi.label}: {pi.summary}
+                            </span>
+                          ))}
+                        </div>
+                        {knowledgePreview.missing_items?.length > 0 && (
+                          <div className="border-t border-[var(--app-border)] pt-2 text-amber-800 dark:text-amber-300">
+                            <p className="font-bold">Missing on farm records:</p>
+                            <ul className="list-disc pl-4">
+                              {knowledgePreview.missing_items.slice(0, 4).map((m, i) => (
+                                <li key={i}>{m}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-ink-soft">Loading context preview…</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Unconfigured AI or Backend Unreachable Warning Banner */}
         {engineStatus && !engineStatus.configured && (
           <div className="mx-3 mt-3 flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-ink sm:mx-6">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <div>
-              <p className="font-semibold">{copy.noProviderTitle}</p>
-              <p className="text-ink-soft">{copy.noProviderHint}</p>
+              <p className="font-semibold">
+                {isBackendOffline ? 'AgroTech Backend API Offline' : copy.noProviderTitle}
+              </p>
+              <p className="text-ink-soft">
+                {isBackendOffline
+                  ? 'Could not reach the backend `/api/chat/status` endpoint on port 8000. Start the backend server (`npm run dev` in frontend web) to detect installed Ollama models.'
+                  : copy.noProviderHint}
+              </p>
             </div>
           </div>
         )}
@@ -1383,6 +2080,8 @@ export default function ChatPanel() {
                     onRegenerate={handleRegenerate}
                     onFeedback={handleFeedback}
                     onSuggestionClick={(q) => dispatchChat(q)}
+                    onConfirmAction={handleConfirmChatAction}
+                    actionLoadingId={actionLoadingId}
                   />
                 </motion.div>
               ))
@@ -1434,9 +2133,19 @@ export default function ChatPanel() {
                         <FileText className="h-4 w-4" />
                       </span>
                     )}
-                    <div className="max-w-[140px] min-w-0">
+                    <div className="max-w-[160px] min-w-0">
                       <p className="truncate font-semibold text-ink">{att.filename}</p>
                       <p className="text-[10px] text-ink-soft">{formatFileSize(att.size_bytes)}</p>
+                      {att.kind === 'image' && att.rawFile && (
+                        <button
+                          type="button"
+                          disabled={screeningImage}
+                          onClick={() => runAttachedImageDiseaseScreen(att)}
+                          className="mt-0.5 inline-flex items-center gap-1 rounded bg-emerald/15 px-1.5 py-0.5 text-[10px] font-bold text-agri hover:bg-emerald/25 disabled:opacity-50"
+                        >
+                          <Bug className="h-2.5 w-2.5" /> {screeningImage ? 'Screening…' : 'Disease Screen'}
+                        </button>
+                      )}
                     </div>
                     <button
                       type="button"

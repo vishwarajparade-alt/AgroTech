@@ -2,25 +2,26 @@ import apiClient, { mockResponse } from './api.js'
 import { getFarmerCropGuide } from './knowledgeService.js'
 import { getWeatherSnapshot } from './weatherService.js'
 
-const soil = {
-  ph: 6.7,
-  nitrogen: 62,
-  phosphorus: 38,
-  potassium: 71,
-  moisture: 54,
-  organicCarbon: 0.8,
-  soilType: 'Black Cotton Soil',
-  waterAvailability: 'Moderate (borewell + canal)',
-  healthScore: 79,
-}
-
 export async function getSoilAnalysis() {
-  const res = await mockResponse(soil)
+  const res = await mockResponse(null)
   return res.data
 }
 
 export async function getCropRecommendations(formValues) {
   const res = await apiClient.post('/api/crop/recommend', formValues || {}, { timeout: 15000 })
+  return res.data
+}
+
+export async function getCropIntelligence(cropIdOrName, state) {
+  const res = await apiClient.get(`/api/crop/intelligence/${encodeURIComponent(cropIdOrName)}`, {
+    params: state ? { state } : undefined,
+    timeout: 15000,
+  })
+  return res.data
+}
+
+export async function compareCrops(payload) {
+  const res = await apiClient.post('/api/crop/compare', payload || {}, { timeout: 15000 })
   return res.data
 }
 
@@ -110,34 +111,47 @@ function fieldFitScore(recommendation, cropName) {
   return parseScore(match?.suitability_score)
 }
 
-/** Compose current profile, Soil & Water Analysis, crop recommendation, and online weather into an explainable compatibility score. */
-export async function getCropSuccessScore(profile = {}) {
+/** Compose current profile, real soil/water profile entries, crop recommendation, and online weather into an explainable compatibility score. */
+export async function getCropSuccessScore(profile = {}, { mode = 'my_farm' } = {}) {
   const warnings = []
-  const savedInputs = profile?.cropRecommendationInputs || {}
+  const savedInputs = mode === 'daily_use' ? {} : (profile?.cropRecommendationInputs || {})
   const savedInputsForRecommendation = Object.fromEntries(Object.entries(savedInputs).filter(([key]) => key !== 'total_budget'))
   const weatherProfile = savedInputs.location
     ? { ...profile, weatherLocation: savedInputs.location }
     : profile
-  const [soilResult, weatherResult, cropGuideResult] = await Promise.allSettled([
-    getSoilAnalysis(),
+  const [weatherResult, cropGuideResult] = await Promise.allSettled([
     getWeatherSnapshot(weatherProfile),
     profile?.currentCrop ? getFarmerCropGuide(profile.currentCropId, profile.currentCrop) : Promise.resolve(null),
   ])
-  const soilData = soilResult.status === 'fulfilled' ? soilResult.value : null
-  const displayedSoilData = soilData ? {
-    ...soilData,
-    soilType: savedInputs.soil_type || profile.soilType || soilData.soilType,
-    ph: optionalNumber(savedInputs.soil_ph ?? profile.soilPh) ?? soilData.ph,
-    nitrogen: savedInputs.nitrogen ?? profile.nitrogen ?? soilData.nitrogen,
-    phosphorus: savedInputs.phosphorus ?? profile.phosphorus ?? soilData.phosphorus,
-    potassium: savedInputs.potassium ?? profile.potassium ?? soilData.potassium,
-    waterAvailability: savedInputs.water_availability || profile.waterAvailability || soilData.waterAvailability,
-  } : null
+
+  const soilTypeVal = savedInputs.soil_type || (mode === 'daily_use' ? null : profile?.soilType) || null
+  const soilPhVal = optionalNumber(savedInputs.soil_ph ?? profile?.soilPh)
+  const nitrogenVal = savedInputs.nitrogen ?? profile?.nitrogen ?? null
+  const phosphorusVal = savedInputs.phosphorus ?? profile?.phosphorus ?? null
+  const potassiumVal = savedInputs.potassium ?? profile?.potassium ?? null
+  const waterVal = savedInputs.water_availability || (mode === 'daily_use' ? null : profile?.waterAvailability) || null
+
+  const displayedSoilData = (soilTypeVal || soilPhVal !== null || nitrogenVal || waterVal || profile?.soilTestInfo)
+    ? {
+        soilType: soilTypeVal || 'Not provided',
+        ph: soilPhVal,
+        nitrogen: nitrogenVal,
+        phosphorus: phosphorusVal,
+        potassium: potassiumVal,
+        waterAvailability: waterVal || 'Not provided',
+        soilTestInfo: profile?.soilTestInfo || null,
+        moisture: null,
+        organicCarbon: null,
+        healthScore: null,
+      }
+    : null
+
   const weather = weatherResult.status === 'fulfilled' ? weatherResult.value : null
   const cropGuide = cropGuideResult.status === 'fulfilled' ? cropGuideResult.value : null
 
-  if (soilResult.status === 'rejected') warnings.push('Soil & Water Analysis data could not be loaded.')
-  if (soilResult.status === 'fulfilled') warnings.push('Soil & Water Analysis currently returns sample readings; replace them with a current farm soil test for a field-specific risk score.')
+  if (!soilPhVal && !nitrogenVal && !phosphorusVal && !potassiumVal) {
+    warnings.push('Verified soil test readings (pH / N-P-K) are unavailable; soil lab measurements were not fabricated.')
+  }
   if (weatherResult.status === 'rejected') warnings.push(weatherResult.reason?.message || 'Live local weather is unavailable.')
   if (cropGuideResult.status === 'rejected' || (profile?.currentCrop && !cropGuide)) warnings.push('A detailed guide for the selected crop is unavailable; crop-specific weather and water fit may be missing.')
   if (!profile?.currentCrop) warnings.push('Choose a crop in AI Crop Recommendation to calculate a crop-specific score.')
@@ -149,6 +163,7 @@ export async function getCropSuccessScore(profile = {}) {
     try {
       recommendation = await getCropRecommendations({
         ...savedInputsForRecommendation,
+        mode,
         location: weather?.location || savedInputs.location || [profile.village, profile.district, profile.state].filter(Boolean).join(', ') || null,
         latitude: weather?.latitude ?? savedInputs.latitude ?? null,
         longitude: weather?.longitude ?? savedInputs.longitude ?? null,
@@ -156,13 +171,13 @@ export async function getCropSuccessScore(profile = {}) {
         district: weather?.district || savedInputs.district || profile.district || null,
         crop_interest: profile.currentCrop,
         season: savedInputs.season || profile.season || null,
-        soil_type: savedInputs.soil_type || profile.soilType || soilData?.soilType || null,
-        soil_ph: optionalNumber(savedInputs.soil_ph ?? profile.soilPh ?? soilData?.ph),
-        nitrogen: savedInputs.nitrogen ?? profile.nitrogen ?? null,
-        phosphorus: savedInputs.phosphorus ?? profile.phosphorus ?? null,
-        potassium: savedInputs.potassium ?? profile.potassium ?? null,
-        water_availability: savedInputs.water_availability || profile.waterAvailability || soilData?.waterAvailability || null,
-        farm_area: profile.farmArea || savedInputs.farm_area || null,
+        soil_type: soilTypeVal,
+        soil_ph: soilPhVal,
+        nitrogen: nitrogenVal,
+        phosphorus: phosphorusVal,
+        potassium: potassiumVal,
+        water_availability: waterVal,
+        farm_area: mode === 'daily_use' ? null : (profile.farmArea || savedInputs.farm_area || null),
         temperature: optionalNumber(weather?.current?.temperature),
         humidity: optionalNumber(weather?.current?.humidity),
         rainfall: optionalNumber(weather?.current?.rainfall),
@@ -178,7 +193,7 @@ export async function getCropSuccessScore(profile = {}) {
   }
   if (Array.isArray(recommendation?.warnings)) warnings.push(...recommendation.warnings)
 
-  const weights = { crop: 0.4, weather: 0.3, soil: 0.2, water: 0.1 }
+  const weights = { crop: 0.45, weather: 0.35, water: 0.2 }
   const factors = []
   const cropFit = fieldFitScore(recommendation, profile?.currentCrop)
   if (cropFit !== null) factors.push({ label: 'AI Crop Recommendation fit', value: cropFit, weight: weights.crop, detail: 'Field fit for your selected crop from the recommendation engine, using season, soil, pH, and irrigation inputs.' })
@@ -188,10 +203,7 @@ export async function getCropSuccessScore(profile = {}) {
   if (weatherFit !== null) factors.push({ label: '7-day weather fit', value: weatherFit, weight: weights.weather, detail: `Forecast daily temperatures compared with the crop guide range (${cropGuide.climate.temperature}).` })
   else warnings.push('A crop temperature range or usable live forecast was unavailable, so weather was not scored.')
 
-  const soilHealth = parseScore(soilData?.healthScore)
-  if (soilHealth !== null) factors.push({ label: 'Soil health', value: soilHealth, weight: weights.soil, detail: 'Current Soil & Water Analysis health score; crop-specific soil fit is included in the recommendation factor when available.' })
-
-  const availableWater = savedInputs.water_availability || profile?.waterAvailability || soilData?.waterAvailability
+  const availableWater = waterVal
   const waterFit = waterAvailabilityScore(availableWater, cropGuide?.water_need || cropGuide?.water?.requirement)
   if (waterFit !== null) factors.push({ label: 'Water availability', value: waterFit, weight: weights.water, detail: `Farm irrigation availability compared with the selected crop’s ${cropGuide.water_need || 'guide'} water need.` })
   else warnings.push('Water availability or crop water demand was unavailable, so water was not scored.')
@@ -242,8 +254,8 @@ export async function getCropSuccessScore(profile = {}) {
 }
 
 /** Build the Risk Index from Crop Success factors plus the available crop-budget reference. */
-export async function getRiskIndex(profile = {}) {
-  const cropFit = await getCropSuccessScore(profile)
+export async function getRiskIndex(profile = {}, options = {}) {
+  const cropFit = await getCropSuccessScore(profile, options)
   const baseRiskFactors = cropFit.breakdown.map((factor) => ({
     label: factor.label === 'AI Crop Recommendation fit'
       ? 'Crop recommendation mismatch'

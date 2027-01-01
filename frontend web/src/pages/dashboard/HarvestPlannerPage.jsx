@@ -1,104 +1,137 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Wheat,
-  Calendar,
   CalendarCheck,
   Clock,
   Sparkles,
   MapPin,
-  CheckCircle,
+  CheckCircle2,
   AlertTriangle,
-  ChevronRight,
   ShieldCheck,
   Warehouse,
   Truck,
-  DollarSign,
   Sun,
   Scale,
   RefreshCw,
-  Info,
-  Droplets,
   Layers,
-  ThermometerSun
+  ClipboardCheck,
+  Plus,
+  Edit3,
+  BookOpen,
 } from 'lucide-react'
 
 import SectionHeader from '../../components/shared/SectionHeader.jsx'
 import GlassCard from '../../components/shared/GlassCard.jsx'
 import StatsCard from '../../components/shared/StatsCard.jsx'
+import { PageLoader } from '../../components/shared/Loader.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { APP_MODES, useAppMode } from '../../context/AppModeContext.jsx'
 import { useToast } from '../../components/shared/Toast.jsx'
-import { getFarmerCropGuide } from '../../services/knowledgeService.js'
-import { getForecast, getFarmerLocation } from '../../services/weatherService.js'
-import { API_BASE_URL } from '../../services/api.js'
+import { getForecast } from '../../services/weatherService.js'
 import {
-  calculateEndToEndHarvestPlan,
-  parseFarmAreaAcres
+  createHarvestRecord,
+  getGeneralHarvestGuide,
+  getHarvestPlanners,
+  updateHarvestPlanner,
+  updateHarvestRecord,
 } from '../../services/harvestService.js'
 
-function resolveImg(src) {
-  if (!src) return null
-  if (src.startsWith('/static/')) {
-    const sep = src.includes('?') ? '&' : '?'
-    return `${API_BASE_URL}${src}${sep}v=20261012`
-  }
-  return src
+const READINESS_STYLES = {
+  harvest_completed: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  harvest_window_open: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  approaching_maturity: 'bg-amber-50 text-amber-800 border-amber-200',
+  past_estimated_window: 'bg-rose-50 text-rose-800 border-rose-200',
+  growing_pre_maturity: 'bg-sky-50 text-sky-800 border-sky-200',
+  needs_sowing_date: 'bg-amber-50 text-amber-800 border-amber-200',
+  check_maturity_manually: 'bg-slate-50 text-slate-700 border-slate-200',
+}
+
+const QUALITY_GRADES = ['Grade A', 'Grade B', 'Standard / Fair', 'Mixed / Unsorted', 'Processing / Feed']
+
+function extractErrorMsg(err, fallback = 'Could not complete harvest request.') {
+  const detail = err?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail.trim()
+  if (detail && typeof detail === 'object' && detail.message) return detail.message
+  return err?.message || fallback
 }
 
 export default function HarvestPlannerPage() {
   const { user } = useAuth()
+  const { appMode, isDailyUse, setAppMode } = useAppMode()
   const { showToast } = useToast()
+  const navigate = useNavigate()
 
-  // Farmer's registered crop
-  const farmerCropName = user?.currentCrop || user?.cropName || user?.crop || 'Soybean'
-  const farmerCropId = user?.currentCropId || user?.cropId || farmerCropName.toLowerCase().replace(/\s+/g, '_')
-  const initialAcres = useMemo(() => parseFarmAreaAcres(user?.farmArea), [user?.farmArea])
-  const farmerDistrict = getFarmerLocation(user) || user?.district || 'Your District'
-
-  // Component state
   const [loading, setLoading] = useState(true)
-  const [cropGuide, setCropGuide] = useState(null)
-  const [loadError, setLoadError] = useState('')
-  const [farmAcres, setFarmAcres] = useState(initialAcres)
-
-  // Sowing Date (defaults to sensible estimation based on today)
-  const [sowingDate, setSowingDate] = useState(() => {
-    const d = new Date()
-    d.setDate(d.getDate() - 75)
-    return d.toISOString().split('T')[0]
-  })
-
-  // 5-day Weather Forecast
+  const [dashboard, setDashboard] = useState(null)
+  const [generalGuide, setGeneralGuide] = useState([])
+  const [selectedAllocationId, setSelectedAllocationId] = useState('')
   const [weatherForecast, setWeatherForecast] = useState([])
+  const [errorMsg, setErrorMsg] = useState('')
 
-  // Load the crop guide for THIS farmer's registered crop
-  useEffect(() => {
-    let active = true
-    setLoading(true)
-    setLoadError('')
+  // Planner configuration & yield override form
+  const [sowingDraft, setSowingDraft] = useState('')
+  const [expectedHarvestDraft, setExpectedHarvestDraft] = useState('')
+  const [notesDraft, setNotesDraft] = useState('')
+  const [farmerYieldVal, setFarmerYieldVal] = useState('')
+  const [farmerYieldUnit, setFarmerYieldUnit] = useState('quintals_per_acre')
+  const [confirmPlannerSave, setConfirmPlannerSave] = useState(false)
+  const [savingPlanner, setSavingPlanner] = useState(false)
 
-    async function loadData() {
-      try {
-        const guide = await getFarmerCropGuide(farmerCropId, farmerCropName)
-        if (!active) return
-        if (guide) {
-          setCropGuide(guide)
-        } else {
-          setLoadError(`No harvest guide found for ${farmerCropName}.`)
-        }
-      } catch (err) {
-        if (!active) return
-        console.error('Failed to load crop guide:', err)
-        setLoadError(`Could not load harvest data for ${farmerCropName}. Please try again.`)
-      } finally {
-        if (active) setLoading(false)
-      }
+  // Actual harvest record form (create / edit)
+  const [editingRecordId, setEditingRecordId] = useState(null)
+  const [recDate, setRecDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [recRound, setRecRound] = useState(1)
+  const [recQuantity, setRecQuantity] = useState('')
+  const [recUnit, setRecUnit] = useState('quintals')
+  const [recGrade, setRecGrade] = useState('Grade A')
+  const [recDamaged, setRecDamaged] = useState('0')
+  const [recWastage, setRecWastage] = useState('0')
+  const [recStorage, setRecStorage] = useState('0')
+  const [recSold, setRecSold] = useState('0')
+  const [recNotes, setRecNotes] = useState('')
+  const [confirmRecordSave, setConfirmRecordSave] = useState(false)
+  const [savingRecord, setSavingRecord] = useState(false)
+
+  const loadData = useCallback(async () => {
+    const hasToken = Boolean(typeof window !== 'undefined' && localStorage.getItem('agrotech_token'))
+    if (!user && !hasToken) {
+      setDashboard(null)
+      setLoading(false)
+      return
     }
+    if (isDailyUse) {
+      setDashboard(null)
+      setErrorMsg('')
+      setLoading(true)
+      try {
+        const g = await getGeneralHarvestGuide()
+        setGeneralGuide(Array.isArray(g?.tips) ? g.tips : [])
+      } catch {
+        setGeneralGuide([])
+      } finally {
+        setLoading(false)
+      }
+      return
+    }
+    setLoading(true)
+    setErrorMsg('')
+    try {
+      const res = await getHarvestPlanners(null, appMode)
+      setDashboard(res)
+      const list = Array.isArray(res?.planners) ? res.planners : []
+      setSelectedAllocationId((prev) => (prev && list.some((p) => p.allocation_id === prev) ? prev : list[0]?.allocation_id || ''))
+    } catch (err) {
+      setErrorMsg(extractErrorMsg(err, 'Could not load crop harvest planners.'))
+    } finally {
+      setLoading(false)
+    }
+  }, [user, isDailyUse, appMode])
 
+  useEffect(() => {
     loadData()
-    return () => { active = false }
-  }, [farmerCropId, farmerCropName])
+  }, [loadData])
 
-  // Load weather forecast for farmer's location
   useEffect(() => {
     let active = true
     getForecast(user)
@@ -111,466 +144,996 @@ export default function HarvestPlannerPage() {
     return () => { active = false }
   }, [user])
 
-  // Recalculate harvest plan when crop, acres, or sowing date changes
-  const plan = useMemo(() => {
-    if (!cropGuide) return null
-    return calculateEndToEndHarvestPlan({
-      crop: cropGuide,
-      farmAreaAcres: farmAcres,
-      sowingDateIso: sowingDate,
-    })
-  }, [cropGuide, farmAcres, sowingDate])
+  const planners = useMemo(() => dashboard?.planners || [], [dashboard])
+  const selectedPlanner = useMemo(
+    () => planners.find((p) => p.allocation_id === selectedAllocationId) || planners[0] || null,
+    [planners, selectedAllocationId]
+  )
 
-  // Real status based on days to harvest
-  const readinessStatus = useMemo(() => {
-    if (!plan) return null
-    if (plan.daysRemaining > 20) {
-      return {
-        badge: 'Vegetative / Pod Formation',
-        color: 'bg-sky-50 text-sky-700 border-sky-200',
-        title: 'Crop Growing & Filling Flushes',
-        message: `Your ${cropGuide?.name} is progressing. Estimated harvest window opens in ~${plan.daysRemaining} days. Continue regular irrigation and pest monitoring.`,
-        actionTag: 'Monitor Health',
+  useEffect(() => {
+    if (!selectedPlanner) return
+    setSowingDraft(selectedPlanner.harvest_window?.sowing_date || '')
+    setExpectedHarvestDraft(selectedPlanner.harvest_window?.farmer_expected_harvest_date || '')
+    setNotesDraft(selectedPlanner.previous_observations?.farmer_notes || '')
+    setFarmerYieldVal('')
+    setConfirmPlannerSave(false)
+    setEditingRecordId(null)
+    const nextRound = (selectedPlanner.actual_summary?.rounds_recorded?.slice(-1)[0] || 0) + 1
+    setRecRound(selectedPlanner.multi_round_supported ? nextRound : 1)
+  }, [selectedPlanner])
+
+  const handleSavePlannerConfig = async (clearOverride = false) => {
+    if (!selectedPlanner || savingPlanner) return
+    if (!confirmPlannerSave) {
+      showToast('Please tick confirmation before saving harvest planner changes.', 'warning')
+      return
+    }
+    setSavingPlanner(true)
+    setErrorMsg('')
+    try {
+      const payload = {
+        confirmed: true,
+        clear_review_required: true,
+        ...(sowingDraft ? { sowing_date: sowingDraft } : {}),
+        ...(expectedHarvestDraft ? { expected_harvest_date: expectedHarvestDraft } : {}),
+        notes: notesDraft,
+        ...(clearOverride
+          ? { clear_farmer_yield: true }
+          : farmerYieldVal
+            ? { farmer_yield_per_acre: Number(farmerYieldVal), farmer_yield_unit: farmerYieldUnit }
+            : {}),
       }
+      const updated = await updateHarvestPlanner(selectedPlanner.allocation_id, payload, appMode)
+      setDashboard(updated)
+      setConfirmPlannerSave(false)
+      setFarmerYieldVal('')
+      showToast('Harvest planner saved and recalculated.', 'success')
+    } catch (err) {
+      const msg = extractErrorMsg(err, 'Could not update harvest planner.')
+      setErrorMsg(msg)
+      showToast(msg, 'error')
+    } finally {
+      setSavingPlanner(false)
     }
-    if (plan.daysRemaining > 7) {
-      return {
-        badge: 'Pre-Harvest Maturation',
-        color: 'bg-amber-50 text-amber-700 border-amber-200',
-        title: 'Maturity Window Approaching',
-        message: `Harvest window starts in ~${plan.daysRemaining} days. Stop any pesticide sprays immediately (Pre-Harvest Interval) and schedule labor or harvesting machinery.`,
-        actionTag: 'Arrange Resources',
+  }
+
+  const handleToggleChecklist = async (item) => {
+    if (!selectedPlanner || savingPlanner) return
+    setSavingPlanner(true)
+    try {
+      const updated = await updateHarvestPlanner(
+        selectedPlanner.allocation_id,
+        {
+          confirmed: true,
+          checklist_updates: { [item.key]: !item.completed },
+        },
+        appMode
+      )
+      setDashboard(updated)
+    } catch (err) {
+      showToast(extractErrorMsg(err, 'Could not update checklist item.'), 'error')
+    } finally {
+      setSavingPlanner(false)
+    }
+  }
+
+  const handleSaveHarvestRecord = async (e) => {
+    e.preventDefault()
+    if (!selectedPlanner || savingRecord) return
+    if (!confirmRecordSave) {
+      showToast('Please confirm the harvest quantities and date before saving.', 'warning')
+      return
+    }
+    const qtyNum = Number(recQuantity)
+    const storageNum = Number(recStorage || 0)
+    const soldNum = Number(recSold || 0)
+    if (storageNum + soldNum > qtyNum) {
+      const msg = `Stored (${storageNum}) + Sold (${soldNum}) cannot exceed harvested quantity (${qtyNum} ${recUnit}).`
+      setErrorMsg(msg)
+      showToast(msg, 'error')
+      return
+    }
+    setSavingRecord(true)
+    setErrorMsg('')
+    try {
+      const payload = {
+        allocation_id: selectedPlanner.allocation_id,
+        plot_id: selectedPlanner.plot_id || undefined,
+        harvest_date: recDate,
+        round_number: Number(recRound) || 1,
+        actual_quantity: qtyNum,
+        quantity_unit: recUnit,
+        quality_grade: recGrade,
+        damaged_quantity: Number(recDamaged || 0),
+        wastage_quantity: Number(recWastage || 0),
+        storage_quantity: storageNum,
+        sold_quantity: soldNum,
+        notes: recNotes,
+        confirmed: true,
       }
+      const res = editingRecordId
+        ? await updateHarvestRecord(editingRecordId, payload, appMode)
+        : await createHarvestRecord(payload, appMode)
+      setDashboard(res)
+      setRecQuantity('')
+      setRecDamaged('0')
+      setRecWastage('0')
+      setRecStorage('0')
+      setRecSold('0')
+      setRecNotes('')
+      setEditingRecordId(null)
+      setConfirmRecordSave(false)
+      showToast(editingRecordId ? 'Harvest record updated.' : 'Actual harvest round recorded.', 'success')
+    } catch (err) {
+      const msg = extractErrorMsg(err, 'Could not save harvest record.')
+      setErrorMsg(msg)
+      showToast(msg, 'error')
+    } finally {
+      setSavingRecord(false)
     }
-    if (plan.daysRemaining >= 0) {
-      return {
-        badge: 'Peak Harvest Ready',
-        color: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-        title: 'Harvest Window Open',
-        message: `Field check time! Inspect your ${cropGuide?.name} pods/fruits for maturity signs below. Verify dry weather on harvest morning before cutting.`,
-        actionTag: 'Inspect & Cut',
-      }
-    }
-    return {
-      badge: 'Immediate Action',
-      color: 'bg-rose-50 text-rose-700 border-rose-200',
-      title: 'Harvest Window Active',
-      message: `Your crop cycle has reached full maturity. Inspect the field now to avoid over-ripening, pod shattering, or field pest damage.`,
-      actionTag: 'Harvest Now',
-    }
-  }, [plan, cropGuide])
+  }
+
+  const startEditRecord = (rec) => {
+    setSelectedAllocationId(rec.allocation_id)
+    setEditingRecordId(rec.id)
+    setRecDate(rec.harvest_date || '')
+    setRecRound(rec.round_number || 1)
+    setRecQuantity(String(rec.actual_quantity ?? ''))
+    setRecUnit(rec.quantity_unit || 'quintals')
+    setRecGrade(rec.quality_grade || 'Grade A')
+    setRecDamaged(String(rec.damaged_quantity ?? '0'))
+    setRecWastage(String(rec.wastage_quantity ?? '0'))
+    setRecStorage(String(rec.storage_quantity ?? '0'))
+    setRecSold(String(rec.sold_quantity ?? '0'))
+    setRecNotes(rec.notes || '')
+    setConfirmRecordSave(false)
+  }
+
+  if (!user && !localStorage.getItem('agrotech_token')) {
+    return (
+      <div className="space-y-6">
+        <SectionHeader
+          eyebrow="Harvest Intelligence"
+          title="AI Harvest Planner & Harvest Records"
+          description="Plan crop-wise harvest windows, calculate expected plot production, prepare tools & storage, and record harvest rounds."
+        />
+        <GlassCard className="p-8 text-center">
+          <p className="font-display text-base font-bold text-ink">Sign in to load your farm plots &amp; crop allocations</p>
+          <p className="mt-1 text-xs text-ink-soft">
+            Harvest planners, verified yield calculations, and multi-round harvest records are linked privately to your authenticated farmer profile.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="mt-4 rounded-xl bg-gradient-to-r from-emerald to-forest px-5 py-2.5 text-sm font-semibold text-white shadow-glow"
+          >
+            Log In
+          </button>
+        </GlassCard>
+      </div>
+    )
+  }
+
+  if (isDailyUse) {
+    return (
+      <div className="space-y-6">
+        <SectionHeader
+          eyebrow="Daily Use · Harvest Reference"
+          title="General Harvest & Post-Harvest Practices"
+          description="Your personal plot harvest schedules, yield records, and stored stock remain private in My Farm mode."
+        />
+        <GlassCard className="border border-amber-200 bg-amber-50/70 p-6">
+          <p className="font-display text-base font-bold text-amber-950">My Farm Mode Required for Farm Harvest Planners</p>
+          <p className="mt-1 text-xs text-amber-900">
+            In Daily Use mode, private farm allocations, plot harvest logs, storage lots, and sales figures are kept hidden.
+          </p>
+          <button
+            type="button"
+            onClick={() => setAppMode(APP_MODES.MY_FARM)}
+            className="mt-4 rounded-xl bg-gradient-to-r from-emerald to-forest px-5 py-2.5 text-xs font-semibold text-white shadow-glow"
+          >
+            Switch to My Farm Mode
+          </button>
+        </GlassCard>
+        {generalGuide.length > 0 && (
+          <GlassCard className="p-6">
+            <h3 className="font-display text-sm font-bold text-ink">General Agronomic Harvest Checklist</h3>
+            <ul className="mt-3 space-y-2 text-xs text-ink-soft">
+              {generalGuide.map((tip, idx) => (
+                <li key={idx} className="flex items-start gap-2">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-agri" />
+                  <span>{tip}</span>
+                </li>
+              ))}
+            </ul>
+          </GlassCard>
+        )}
+      </div>
+    )
+  }
+
+  const prodSummary = dashboard?.production_summary || {}
+  const allRecords = dashboard?.records || []
 
   return (
     <div className="space-y-6">
-      {/* HEADER */}
-      <div className="flex flex-col gap-3 border-b border-border pb-5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <SectionHeader
-          eyebrow="Farmer Crop Operations"
-          title={`Harvest Guidance for ${farmerCropName}`}
-          description={`Comprehensive field harvesting, curing, storage, and transport guide tailored specifically for your ${farmAcres} acre ${farmerCropName} farm in ${farmerDistrict}.`}
+          eyebrow="Harvest Intelligence & Production"
+          title="AI Harvest Planner & Harvest Management"
+          description="Independent crop-specific maturity estimates, verified plot production benchmarks, preparation checklists, storage specs, and actual harvest logs."
         />
-
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald/20 bg-emerald/10 px-3.5 py-2 text-xs font-bold text-emerald">
-            <CheckCircle className="h-4 w-4" /> Registered Farm Crop
-          </span>
-        </div>
+        <button
+          type="button"
+          onClick={loadData}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2 text-xs font-semibold text-ink hover:border-emerald"
+        >
+          <RefreshCw className="h-3.5 w-3.5" /> Refresh Planners
+        </button>
       </div>
 
-      {/* ERROR STATE */}
-      {loadError && (
-        <GlassCard className="flex items-center justify-between border-l-4 border-l-rose-500 p-4">
-          <div className="flex items-center gap-3">
-            <AlertTriangle className="h-5 w-5 text-rose-500 shrink-0" />
-            <p className="text-sm font-semibold text-ink">{loadError}</p>
-          </div>
+      {errorMsg && (
+        <div role="alert" className="flex items-start gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {loading ? (
+        <PageLoader label="Loading independent crop harvest planners and plot production references…" />
+      ) : planners.length === 0 ? (
+        <GlassCard className="p-8 text-center">
+          <Wheat className="mx-auto h-10 w-10 text-agri" />
+          <p className="mt-3 font-display text-base font-bold text-ink">No Crop Allocations Found</p>
+          <p className="mt-1 text-xs text-ink-soft">
+            Add your farm plots and active/planned crops in Farm Profile first so AgroTech AI can generate crop-specific harvest windows and expected production.
+          </p>
           <button
             type="button"
-            onClick={() => window.location.reload()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-slate-50"
+            onClick={() => navigate('/profile')}
+            className="mt-4 rounded-xl bg-gradient-to-r from-emerald to-forest px-5 py-2.5 text-sm font-semibold text-white"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Retry
+            Configure Plots &amp; Crops
           </button>
         </GlassCard>
-      )}
-
-      {/* LOADING STATE */}
-      {loading && !loadError && (
-        <GlassCard className="p-12 text-center">
-          <div className="mx-auto h-10 w-10 animate-spin rounded-full border-4 border-emerald/20 border-t-emerald" />
-          <p className="mt-4 font-display text-base font-bold text-ink">
-            Loading {farmerCropName} Harvest Plan…
-          </p>
-          <p className="mt-1 text-xs text-ink-soft">
-            Retrieving botanical maturity signs, yield benchmarks, storage instructions, and local weather.
-          </p>
-        </GlassCard>
-      )}
-
-      {!loading && cropGuide && plan && (
+      ) : (
         <>
-          {/* CROP OVERVIEW & INPUT CONTROLS */}
-          <GlassCard className="overflow-hidden border border-emerald/15 p-0">
-            <div className="border-b border-emerald/15 bg-gradient-to-r from-primary-dark via-primary to-primary-bright px-6 py-4 text-white">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-4">
-                  {cropGuide.image ? (
-                    <img
-                      src={resolveImg(cropGuide.image)}
-                      alt={cropGuide.name}
-                      className="h-16 w-16 shrink-0 rounded-2xl object-cover ring-2 ring-white/30 shadow-md"
-                      onError={(e) => { e.target.style.display = 'none' }}
-                    />
-                  ) : (
-                    <span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-white/20 text-3xl shadow-sm">
-                      {cropGuide.icon || '🌾'}
-                    </span>
-                  )}
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-white/80">
-                      {cropGuide.category_name || cropGuide.category || 'Field Crop'} · Season: {cropGuide.season || 'Annual'}
-                    </span>
-                    <h2 className="font-display text-2xl font-bold text-white">
-                      {cropGuide.name}
-                      {cropGuide.local_names && (
-                        <span className="ml-2 text-sm font-normal text-white/80">({cropGuide.local_names})</span>
-                      )}
-                    </h2>
-                    <p className="mt-0.5 text-xs text-white/75">
-                      Duration: <strong>{cropGuide.duration}</strong> · Guide Yield: <strong>{cropGuide.harvesting?.expected_yield || 'High yield under good management'}</strong>
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 rounded-xl bg-white/10 px-3.5 py-2 text-xs text-white">
-                  <MapPin className="h-4 w-4 text-accent shrink-0" />
-                  <span>{farmerDistrict}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Sowing Date & Farm Area Quick Config Bar */}
-            <div className="grid gap-4 bg-[var(--app-bg)] p-5 sm:grid-cols-2 lg:grid-cols-3">
-              <div className="rounded-xl border border-border bg-white p-3 shadow-xs">
-                <label htmlFor="harvest-sowing-date" className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                  <Calendar className="h-3.5 w-3.5 text-emerald" /> Sowing / Planting Date
-                </label>
-                <input
-                  id="harvest-sowing-date"
-                  type="date"
-                  value={sowingDate}
-                  onChange={(e) => setSowingDate(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1.5 text-sm font-semibold text-ink focus:border-emerald focus:outline-none"
-                />
-              </div>
-
-              <div className="rounded-xl border border-border bg-white p-3 shadow-xs">
-                <label htmlFor="harvest-farm-area" className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                  <Layers className="h-3.5 w-3.5 text-emerald" /> Farm Area Under {cropGuide.name}
-                </label>
-                <div className="mt-1 flex items-center gap-2">
-                  <input
-                    id="harvest-farm-area"
-                    type="number"
-                    min="0.2"
-                    max="100"
-                    step="0.5"
-                    value={farmAcres}
-                    onChange={(e) => setFarmAcres(Number(e.target.value) || 1)}
-                    className="w-24 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1.5 text-sm font-bold text-ink focus:border-emerald focus:outline-none"
-                  />
-                  <span className="text-xs font-bold text-ink-soft">Acres</span>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-border bg-white p-3 shadow-xs sm:col-span-2 lg:col-span-1">
-                <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-ink-soft">
-                  <Clock className="h-3.5 w-3.5 text-emerald" /> Days in Ground
-                </p>
-                <div className="mt-1 flex items-baseline gap-2">
-                  <span className="font-display text-xl font-bold text-ink">{plan.daysElapsed} days</span>
-                  <span className="text-xs text-ink-soft">of ~{plan.durationDays} day cycle</span>
-                </div>
-              </div>
-            </div>
-          </GlassCard>
-
-          {/* HARVEST STATUS & TIMELINE ALERT */}
-          {readinessStatus && (
-            <GlassCard className="border border-emerald/20 p-5">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                <div className="flex items-start gap-3.5">
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald/10 text-emerald">
-                    <CalendarCheck className="h-6 w-6" />
-                  </span>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${readinessStatus.color}`}>
-                        {readinessStatus.badge}
-                      </span>
-                      <span className="text-xs text-ink-soft">Stage Milestone</span>
-                    </div>
-                    <h3 className="mt-1 font-display text-xl font-bold text-ink">
-                      {readinessStatus.title}
-                    </h3>
-                    <p className="mt-1 max-w-2xl text-sm leading-relaxed text-ink-soft">
-                      {readinessStatus.message}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="rounded-xl bg-[var(--app-bg)] px-4 py-3 text-right shrink-0">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Guide Harvest Window</p>
-                  <p className="mt-1 font-display text-base font-bold text-agri">
-                    {plan.harvestWindow.startDate} – {plan.harvestWindow.endDate}
-                  </p>
-                  <p className="text-[11px] text-ink-soft mt-0.5">
-                    {plan.daysRemaining > 0 ? `Starts in ~${plan.daysRemaining} days` : 'Active Window'}
-                  </p>
-                </div>
-              </div>
-            </GlassCard>
-          )}
-
-          {/* 3 STATS CARDS: YIELD, LABOR, DISPATCH */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          {/* Farm-Wide Harvest Overview KPIs */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <StatsCard
-              icon={Scale}
-              label={`Estimated Yield (${farmAcres} Acres)`}
-              value={`${plan.yield.totalQuintals} quintals`}
-              trend={`${plan.yield.totalTonnes} tonnes expected`}
+              icon={Wheat}
+              label="Crop Harvest Planners"
+              value={`${dashboard.counts?.active_planners ?? planners.length} Active`}
+              trend={`${dashboard.counts?.ready_or_approaching ?? 0} approaching or active window`}
               tone="from-emerald to-forest"
             />
             <StatsCard
-              icon={Wheat}
-              label="Recommended Harvesting Method"
-              value={plan.laborPlan.methodType.includes('Combine') ? 'Combine Harvester' : 'Manual Picking Crew'}
-              trend={plan.laborPlan.summary}
+              icon={Scale}
+              label="Projected Production"
+              value={prodSummary.total_expected_quintals_mid != null ? `${prodSummary.total_expected_quintals_mid} q` : 'Needs Estimate'}
+              trend={prodSummary.total_expected_tonnes_mid != null ? `~${prodSummary.total_expected_tonnes_mid} tonnes (verified/farmer est.)` : 'Enter yield estimate where missing'}
               tone="from-sky to-emerald"
             />
             <StatsCard
-              icon={Truck}
-              label="Packing & Logistics"
-              value={`${plan.transportPlan.trips} Trip${plan.transportPlan.trips > 1 ? 's' : ''}`}
-              trend={plan.storagePlan.containersNeeded}
+              icon={CheckCircle2}
+              label="Recorded Actual Harvest"
+              value={`${prodSummary.total_actual_quintals ?? 0} q`}
+              trend={`${dashboard.counts?.total_records ?? 0} harvest log(s) · ~${prodSummary.total_actual_tonnes ?? 0} t`}
               tone="from-wheat to-earth"
+            />
+            <StatsCard
+              icon={AlertTriangle}
+              label="Damaged & Wastage Logged"
+              value={`${((prodSummary.total_damaged_quintals ?? 0) + (prodSummary.total_wasted_quintals ?? 0)).toFixed(1)} q`}
+              trend={`Damaged: ${prodSummary.total_damaged_quintals ?? 0} q · Wastage: ${prodSummary.total_wasted_quintals ?? 0} q`}
+              tone="from-forest to-olive"
             />
           </div>
 
-          {/* 5-DAY WEATHER ADVISORY */}
-          {weatherForecast.length > 0 && (
-            <GlassCard className="p-5 bg-gradient-to-r from-emerald/5 via-white to-sky/5 border-emerald/20">
-              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                <div className="flex items-center gap-3.5">
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white shadow-xs text-agri">
-                    <Sun className="h-6 w-6 text-amber-500" />
-                  </span>
-                  <div>
-                    <p className="text-xs font-bold uppercase tracking-wider text-agri">
-                      5-Day Field Weather Outlook ({farmerDistrict})
-                    </p>
-                    <p className="mt-0.5 text-xs text-ink-soft">
-                      {weatherForecast.some((d) => d.rain >= 40)
-                        ? '⚠️ Rain detected in 5-day forecast. Delay field harvesting or keep waterproof tarpaulins ready to protect produce.'
-                        : '☀️ Dry, clear weather forecasted. Excellent conditions for harvesting, threshing, and open sun curing.'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
-                  {weatherForecast.map((day, idx) => (
-                    <div key={idx} className="flex min-w-[62px] flex-col items-center rounded-xl bg-white/90 px-2.5 py-1.5 text-center shadow-xs border border-border/50">
-                      <span className="text-[10px] font-bold text-ink-soft">{day.date?.slice(5) || `Day ${idx + 1}`}</span>
-                      <span className="text-xs font-bold text-ink">{day.tempMax ? `${day.tempMax}°` : '30°'}</span>
-                      <span className={`text-[10px] font-bold ${day.rain > 30 ? 'text-sky-600' : 'text-emerald'}`}>
-                        {day.rain > 30 ? 'Rain risk' : 'Dry'}
+          {/* Expected Harvest Calendar Across Crops */}
+          <GlassCard className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--app-border)] pb-3">
+              <div className="flex items-center gap-2">
+                <CalendarCheck className="h-4 w-4 text-agri" />
+                <h3 className="font-display text-sm font-bold text-ink">Crop-Wise Harvest Calendar (Estimated Windows — Non-Guaranteed)</h3>
+              </div>
+              <span className="text-[11px] text-ink-soft">Click any crop card below to inspect &amp; record harvest</span>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {planners.map((p) => {
+                const active = selectedPlanner?.allocation_id === p.allocation_id
+                const badgeCls = READINESS_STYLES[p.readiness?.code] || 'bg-slate-50 text-slate-700 border-slate-200'
+                return (
+                  <button
+                    key={p.allocation_id}
+                    type="button"
+                    onClick={() => setSelectedAllocationId(p.allocation_id)}
+                    className={`rounded-2xl border p-4 text-left transition-all ${
+                      active
+                        ? 'border-emerald bg-emerald/8 ring-2 ring-emerald/20'
+                        : 'border-[var(--app-border)] bg-[var(--app-surface)] hover:border-emerald/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display text-sm font-bold text-ink">
+                        {p.catalog_icon} {p.crop_name}{p.variety ? ` (${p.variety})` : ''}
+                      </span>
+                      <span className="rounded-lg bg-emerald/10 px-2 py-0.5 text-[11px] font-bold text-agri">
+                        {p.allocated_acres} ac
                       </span>
                     </div>
-                  ))}
-                </div>
-              </div>
-            </GlassCard>
-          )}
-
-          {/* CROP-SPECIFIC HARVEST GUIDANCE SECTIONS */}
-          <div className="grid gap-6 md:grid-cols-2">
-            {/* 1. MATURITY SIGNS & TIMING */}
-            <GlassCard className="p-6 border border-emerald/15 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center gap-3 border-b border-border pb-3.5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald/10 text-emerald">
-                    <Sparkles className="h-5 w-5" />
-                  </span>
-                  <div>
-                    <h3 className="font-display text-base font-bold text-ink">1. Physical Maturity Signs</h3>
-                    <p className="text-xs text-ink-soft">How to confirm {cropGuide.name} is ready to cut</p>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  <div className="rounded-xl border border-emerald/20 bg-emerald/5 p-4 text-xs text-ink leading-relaxed">
-                    <strong className="block text-agri font-bold uppercase tracking-wider mb-1.5 text-[11px]">
-                      Botanical Indicators:
-                    </strong>
-                    {cropGuide.harvesting?.indicators || plan.indicators}
-                  </div>
-
-                  <div className="rounded-xl border border-border bg-[var(--app-bg)] p-3.5 text-xs text-ink leading-relaxed">
-                    <strong className="block text-ink font-bold mb-1">
-                      Field Sampling Advice:
-                    </strong>
-                    Inspect plants across 4 corners and the center of your {farmAcres} acre field. Do not harvest based on calendar date alone; confirm uniform color change and grain/fruit hardness first.
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 leading-relaxed">
-                <strong className="block text-amber-800 font-bold mb-0.5">⚠️ Pre-Harvest Interval (PHI) Rule:</strong>
-                Zero chemical sprays 10–14 days prior to cutting to allow natural degradation of residues.
-              </div>
-            </GlassCard>
-
-            {/* 2. HARVESTING METHOD & OPERATION */}
-            <GlassCard className="p-6 border border-emerald/15 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center gap-3 border-b border-border pb-3.5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky/10 text-sky-700">
-                    <Wheat className="h-5 w-5" />
-                  </span>
-                  <div>
-                    <h3 className="font-display text-base font-bold text-ink">2. Cutting & Labor Operation</h3>
-                    <p className="text-xs text-ink-soft">Best execution practice for {cropGuide.name}</p>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 text-xs text-ink leading-relaxed">
-                    <strong className="block text-sky-800 font-bold uppercase tracking-wider mb-1.5 text-[11px]">
-                      Recommended Method:
-                    </strong>
-                    {cropGuide.harvesting?.method || plan.method}
-                  </div>
-
-                  <div className="rounded-xl border border-border bg-[var(--app-bg)] p-3.5 text-xs text-ink leading-relaxed">
-                    <strong className="block text-ink font-bold mb-1">
-                      Operation Timing:
-                    </strong>
-                    Harvest during early morning or late afternoon. Avoid hot midday sun to minimize pod shattering, grain crack, or wilting in delicate horticultural produce.
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 rounded-xl border border-emerald/20 bg-emerald/5 p-3 text-xs text-ink leading-relaxed">
-                <strong className="block text-agri font-bold mb-0.5">Equipments & Tools Check:</strong>
-                {plan.laborPlan.summary}
-              </div>
-            </GlassCard>
-
-            {/* 3. CURING, DRYING & ON-FARM STORAGE */}
-            <GlassCard className="p-6 border border-emerald/15 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center gap-3 border-b border-border pb-3.5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/10 text-amber-700">
-                    <Warehouse className="h-5 w-5" />
-                  </span>
-                  <div>
-                    <h3 className="font-display text-base font-bold text-ink">3. Curing, Moisture & Storage</h3>
-                    <p className="text-xs text-ink-soft">Post-harvest handling & moisture safety</p>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  <div className="rounded-xl border border-border bg-[var(--app-bg)] p-4 text-xs text-ink leading-relaxed">
-                    <strong className="block text-agri font-bold uppercase tracking-wider mb-1 text-[11px]">
-                      Curing / Drying Protocol:
-                    </strong>
-                    {cropGuide.storage?.curing_drying || plan.storagePlan.curingInstructions}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-xl border border-border bg-[var(--app-bg)] p-3">
-                      <span className="block text-[10px] font-bold uppercase text-ink-soft">Target Moisture</span>
-                      <span className="mt-0.5 block font-bold text-ink">{plan.storagePlan.targetMoisture}</span>
-                    </div>
-                    <div className="rounded-xl border border-border bg-[var(--app-bg)] p-3">
-                      <span className="block text-[10px] font-bold uppercase text-ink-soft">Expected Shelf Life</span>
-                      <span className="mt-0.5 block font-bold text-ink">{cropGuide.storage?.shelf_life || plan.storagePlan.shelfLife}</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 rounded-xl border border-border bg-[var(--app-bg)] p-3 text-xs text-ink leading-relaxed">
-                <strong className="block text-ink font-bold mb-0.5">Storage Conditions:</strong>
-                {cropGuide.storage?.conditions || plan.storagePlan.conditions}
-              </div>
-            </GlassCard>
-
-            {/* 4. PACKAGING & DISPATCH TO MANDI */}
-            <GlassCard className="p-6 border border-emerald/15 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center gap-3 border-b border-border pb-3.5">
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-forest/10 text-forest">
-                    <Truck className="h-5 w-5 text-agri" />
-                  </span>
-                  <div>
-                    <h3 className="font-display text-base font-bold text-ink">4. Logistics & Dispatch Plan</h3>
-                    <p className="text-xs text-ink-soft">Packing, transport, and delivery checks</p>
-                  </div>
-                </div>
-
-                <div className="mt-4 space-y-3">
-                  <div className="rounded-xl border border-border bg-[var(--app-bg)] p-4 text-xs text-ink leading-relaxed">
-                    <strong className="block text-agri font-bold uppercase tracking-wider mb-1 text-[11px]">
-                      Packaging Bags / Crates:
-                    </strong>
-                    Arrange approximately <strong className="text-ink">{plan.storagePlan.containersNeeded}</strong> for your estimated {plan.yield.totalQuintals} quintals.
-                  </div>
-
-                  <div className="rounded-xl border border-border bg-[var(--app-bg)] p-3.5 text-xs text-ink leading-relaxed">
-                    <strong className="block text-ink font-bold mb-1">
-                      Transport Recommendation:
-                    </strong>
-                    {plan.transportPlan.vehicleType} · Estimated {plan.transportPlan.trips} trip(s). Ensure clean waterproof tarpaulins are strapped across open vehicles before dispatch.
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4 rounded-xl border border-emerald/20 bg-emerald/5 p-3 text-xs text-ink leading-relaxed">
-                <strong className="block text-agri font-bold mb-0.5">Gate & Weighbridge Check:</strong>
-                Confirm receiving hours and grading rules with your local APMC or buyer prior to dispatching your vehicle.
-              </div>
-            </GlassCard>
-          </div>
-
-          {/* ESSENTIAL OPERATIONAL SUMMARY */}
-          <GlassCard className="border border-emerald/20 p-6 bg-gradient-to-r from-emerald/10 via-white to-forest/10">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-center gap-4">
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald to-forest text-white shadow-glow">
-                  <ShieldCheck className="h-6 w-6" />
-                </span>
-                <div>
-                  <h4 className="font-display text-base font-bold text-ink">
-                    Ready for {cropGuide.name} Harvest
-                  </h4>
-                  <p className="text-xs text-ink-soft max-w-xl">
-                    All guidelines above are sourced directly from standard Indian agricultural agronomy records for {cropGuide.name}. Always confirm observed field maturity and dry weather before cutting.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-white px-4 py-2 text-xs font-semibold text-ink shadow-xs transition hover:border-emerald hover:text-agri"
-                >
-                  Print Harvest Guide
-                </button>
-              </div>
+                    <p className="mt-1 text-[11px] text-ink-soft">
+                      {p.plot_name || 'Farm plot'}{p.season ? ` · ${p.season}` : ''}
+                    </p>
+                    <p className="mt-2 text-xs font-semibold text-ink">
+                      {p.harvest_window?.expected_window_start
+                        ? `${p.harvest_window.expected_window_start} → ${p.harvest_window.expected_window_end}`
+                        : 'Sowing date needed for date window'}
+                    </p>
+                    <span className={`mt-2 inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${badgeCls}`}>
+                      {p.readiness?.label}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           </GlassCard>
+
+          {/* Selected Crop Independent Harvest Planner */}
+          {selectedPlanner && (
+            <>
+              {/* Readiness & Disclaimer Banner */}
+              <GlassCard className="border border-emerald/20 p-6">
+                <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${READINESS_STYLES[selectedPlanner.readiness?.code] || ''}`}>
+                        {selectedPlanner.readiness?.label}
+                      </span>
+                      {selectedPlanner.multi_round_supported && (
+                        <span className="rounded-full bg-purple-100 px-2.5 py-0.5 text-[10px] font-bold text-purple-800">
+                          Multi-Round Picking Crop
+                        </span>
+                      )}
+                      {selectedPlanner.plot_name && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--app-bg)] px-2.5 py-0.5 text-[10px] font-semibold text-ink-soft">
+                          <MapPin className="h-3 w-3 text-agri" /> {selectedPlanner.plot_name} · {selectedPlanner.allocated_acres} acres
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="mt-2 font-display text-xl font-bold text-ink">
+                      {selectedPlanner.crop_name}{selectedPlanner.variety ? ` — ${selectedPlanner.variety}` : ''}
+                    </h2>
+                    <p className="mt-1 text-xs text-ink-soft">
+                      Stage: <strong className="text-ink">{selectedPlanner.current_growth_stage}</strong> · Duration reference: <strong className="text-ink">{selectedPlanner.harvest_window?.duration_label}</strong>
+                    </p>
+                    <ul className="mt-3 space-y-1 text-xs text-ink">
+                      {(selectedPlanner.readiness?.next_steps || []).map((step, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-agri" />
+                          <span>{step}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="shrink-0 rounded-2xl bg-[var(--app-bg)] p-4 text-left lg:max-w-xs lg:text-right">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 lg:justify-end">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Expected Harvest Target</p>
+                      <span className="rounded bg-white px-1.5 py-0.5 text-[9px] font-bold uppercase text-agri">
+                        {selectedPlanner.harvest_window?.expected_date_provenance === 'farmer_entered'
+                          ? 'Farmer Target'
+                          : selectedPlanner.harvest_window?.expected_date_provenance === 'verified_catalog_estimate'
+                            ? 'Catalog Estimate'
+                            : 'Needs Input'}
+                      </span>
+                    </div>
+                    <p className="mt-1 font-display text-base font-bold text-agri">
+                      {selectedPlanner.harvest_window?.farmer_expected_harvest_date
+                        ? `Target: ${selectedPlanner.harvest_window.farmer_expected_harvest_date}`
+                        : selectedPlanner.harvest_window?.expected_window_start
+                          ? `${selectedPlanner.harvest_window.expected_window_start} to ${selectedPlanner.harvest_window.expected_window_end}`
+                          : 'Not yet estimated'}
+                    </p>
+                    {selectedPlanner.harvest_window?.farmer_expected_harvest_date && selectedPlanner.harvest_window?.expected_window_start && (
+                      <p className="mt-0.5 text-[11px] text-ink-soft">
+                        Catalog est.: {selectedPlanner.harvest_window.expected_window_start} → {selectedPlanner.harvest_window.expected_window_end}
+                      </p>
+                    )}
+                    {selectedPlanner.harvest_window?.days_elapsed != null && (
+                      <p className="mt-0.5 text-xs text-ink-soft">
+                        <Clock className="mr-1 inline h-3 w-3" />
+                        {selectedPlanner.harvest_window.days_elapsed} days elapsed · {selectedPlanner.harvest_window.readiness_pct}% cycle
+                      </p>
+                    )}
+                    <p className="mt-2 text-[10px] leading-snug text-ink-soft">
+                      {selectedPlanner.harvest_window?.disclaimer}
+                    </p>
+                  </div>
+                </div>
+
+                {selectedPlanner.review_required && (
+                  <div className="mt-4 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
+                    <strong>Crop Change Review Needed:</strong> Allocation crop changed from{' '}
+                    <strong>{selectedPlanner.previous_crop_name || 'previous crop'}</strong> to{' '}
+                    <strong>{selectedPlanner.crop_name}</strong>. Historical harvest records were preserved; confirm updated sowing or expected harvest dates below.
+                  </div>
+                )}
+
+                {/* Linked Crop Health / Seasonal Alerts */}
+                {selectedPlanner.previous_observations?.recent_disease_alerts?.length > 0 && (
+                  <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                    <strong>Linked Crop Health Notice:</strong> Recent screening logged for{' '}
+                    {selectedPlanner.previous_observations.recent_disease_alerts.map((a) => `${a.disease} (${String(a.date || '').slice(0, 10)})`).join(', ')}.
+                    Verify Pre-Harvest Interval (PHI) and sort affected produce carefully.
+                  </div>
+                )}
+
+                {/* Sowing Date, Expected Harvest Date, Farmer Yield Estimate & Confirmation Controls */}
+                <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[var(--app-border)] pt-4 sm:grid-cols-2 lg:grid-cols-5">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-ink-soft">Sowing Date</label>
+                    <input
+                      type="date"
+                      value={sowingDraft}
+                      onChange={(e) => setSowingDraft(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-3 py-2 text-xs text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-ink-soft">Expected Harvest Date</label>
+                    <input
+                      type="date"
+                      value={expectedHarvestDraft}
+                      onChange={(e) => setExpectedHarvestDraft(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-3 py-2 text-xs text-ink"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                      Farmer Yield Estimate (Optional Override)
+                    </label>
+                    <div className="mt-1 flex gap-1.5">
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        value={farmerYieldVal}
+                        onChange={(e) => setFarmerYieldVal(e.target.value)}
+                        placeholder="e.g. 22"
+                        className="w-24 rounded-xl border border-[var(--app-border)] bg-white px-2.5 py-2 text-xs text-ink"
+                      />
+                      <select
+                        value={farmerYieldUnit}
+                        onChange={(e) => setFarmerYieldUnit(e.target.value)}
+                        className="min-w-0 flex-1 rounded-xl border border-[var(--app-border)] bg-white px-2 py-2 text-[11px] text-ink"
+                      >
+                        <option value="quintals_per_acre">q / acre</option>
+                        <option value="tonnes_per_acre">tonnes / acre</option>
+                        <option value="kg_per_acre">kg / acre</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-ink-soft">Field Observations / Notes</label>
+                    <input
+                      type="text"
+                      value={notesDraft}
+                      onChange={(e) => setNotesDraft(e.target.value)}
+                      placeholder="Variety maturity note, moisture level, or contractor reminder…"
+                      className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-3 py-2 text-xs text-ink"
+                    />
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+                    <input
+                      type="checkbox"
+                      checked={confirmPlannerSave}
+                      onChange={(e) => setConfirmPlannerSave(e.target.checked)}
+                      className="h-4 w-4 rounded border-emerald text-emerald"
+                    />
+                    Confirm saving sowing date / yield estimate changes for {selectedPlanner.crop_name}
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedPlanner.expected_production?.provenance === 'farmer_estimate' && (
+                      <button
+                        type="button"
+                        disabled={!confirmPlannerSave || savingPlanner}
+                        onClick={() => handleSavePlannerConfig(true)}
+                        className="rounded-xl border border-[var(--app-border)] px-3.5 py-2 text-xs font-semibold text-ink disabled:opacity-50"
+                      >
+                        Revert to Catalog Reference
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!confirmPlannerSave || savingPlanner}
+                      onClick={() => handleSavePlannerConfig(false)}
+                      className="rounded-xl bg-gradient-to-r from-emerald to-forest px-4 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      {savingPlanner ? 'Saving…' : 'Save Harvest Planner Settings'}
+                    </button>
+                  </div>
+                </div>
+              </GlassCard>
+
+              {/* Expected Production & Plan-vs-Actual */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                <GlassCard className="p-6">
+                  <div className="flex items-center justify-between border-b border-[var(--app-border)] pb-3">
+                    <div className="flex items-center gap-2">
+                      <Scale className="h-5 w-5 text-agri" />
+                      <h3 className="font-display text-base font-bold text-ink">Expected Production Projection</h3>
+                    </div>
+                    <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                      selectedPlanner.expected_production?.provenance === 'verified_catalog_reference'
+                        ? 'bg-emerald/15 text-agri'
+                        : selectedPlanner.expected_production?.provenance === 'farmer_estimate'
+                          ? 'bg-sky-100 text-sky-800'
+                          : 'bg-amber-100 text-amber-800'
+                    }`}>
+                      {selectedPlanner.expected_production?.provenance?.replace(/_/g, ' ')}
+                    </span>
+                  </div>
+
+                  {selectedPlanner.expected_production?.status === 'available' ? (
+                    <div className="mt-4 space-y-3 text-xs">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="rounded-xl bg-[var(--app-bg)] p-3.5">
+                          <p className="text-[10px] font-bold uppercase text-ink-soft">Expected Yield / Acre</p>
+                          <p className="mt-1 font-display text-lg font-bold text-ink">
+                            {selectedPlanner.expected_production.yield_per_acre_quintals?.low} – {selectedPlanner.expected_production.yield_per_acre_quintals?.high} q/ac
+                          </p>
+                          <p className="text-[11px] text-ink-soft">
+                            ({selectedPlanner.expected_production.yield_per_acre_tonnes?.low} – {selectedPlanner.expected_production.yield_per_acre_tonnes?.high} t/ac)
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-emerald/10 p-3.5">
+                          <p className="text-[10px] font-bold uppercase text-agri">Total ({selectedPlanner.allocated_acres} ac)</p>
+                          <p className="mt-1 font-display text-lg font-bold text-agri">
+                            {selectedPlanner.expected_production.total_expected_quintals?.low} – {selectedPlanner.expected_production.total_expected_quintals?.high} q
+                          </p>
+                          <p className="text-[11px] text-ink-soft">
+                            Mid: {selectedPlanner.expected_production.total_expected_quintals?.mid} q (~{selectedPlanner.expected_production.total_expected_tonnes?.mid} tonnes)
+                          </p>
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-[var(--app-border)] p-3">
+                        <p className="font-bold text-ink">
+                          <BookOpen className="mr-1 inline h-3.5 w-3.5 text-agri" /> Source &amp; Units:
+                        </p>
+                        <p className="mt-0.5 text-ink-soft">
+                          {selectedPlanner.expected_production.source}
+                          {selectedPlanner.expected_production.reference_year ? ` (${selectedPlanner.expected_production.reference_year})` : ''}
+                        </p>
+                        <ul className="mt-1.5 space-y-0.5 text-[11px] text-ink-soft">
+                          {(selectedPlanner.expected_production.units_and_assumptions || []).map((u, idx) => (
+                            <li key={idx}>• {u}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      {selectedPlanner.expected_production.regional_context && (
+                        <p className="rounded-xl bg-[var(--app-bg)] px-3 py-2 text-[11px] text-ink-soft">
+                          <strong>District Context ({selectedPlanner.expected_production.regional_context.district}):</strong>{' '}
+                          {selectedPlanner.expected_production.regional_context.note}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+                      <p className="font-bold">Verified per-acre yield reference unavailable</p>
+                      <p className="mt-1">{selectedPlanner.expected_production?.disclaimer}</p>
+                    </div>
+                  )}
+                </GlassCard>
+
+                {/* Weather + Plan vs Actual Summary */}
+                <GlassCard className="p-6">
+                  <div className="flex items-center gap-2 border-b border-[var(--app-border)] pb-3">
+                    <Sun className="h-5 w-5 text-amber-500" />
+                    <h3 className="font-display text-base font-bold text-ink">Harvest Timing, Weather &amp; Actual Progress</h3>
+                  </div>
+
+                  <p className="mt-3 rounded-xl bg-[var(--app-bg)] p-3 text-xs leading-relaxed text-ink">
+                    {selectedPlanner.harvest_preparation?.weather_considerations?.value}
+                  </p>
+
+                  {weatherForecast.length > 0 && (
+                    <div className="mt-3 flex items-center gap-2 overflow-x-auto pb-1">
+                      {weatherForecast.map((day, idx) => (
+                        <div key={idx} className="flex min-w-[66px] flex-col items-center rounded-xl border border-[var(--app-border)] bg-white px-2.5 py-1.5 text-center text-[11px]">
+                          <span className="font-bold text-ink-soft">{day.day || `Day ${idx + 1}`}</span>
+                          <span className="font-bold text-ink">{day.temp != null ? `${day.temp}°C` : '—'}</span>
+                          <span className={day.rain >= 40 ? 'font-bold text-sky-600' : 'text-agri'}>{day.rain ?? 0}% rain</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="mt-4 grid grid-cols-2 gap-2 text-center text-xs sm:grid-cols-3">
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                      <p className="text-[10px] font-bold uppercase text-ink-soft">Actual Logged</p>
+                      <p className="mt-1 font-display text-base font-bold text-agri">{selectedPlanner.actual_summary?.total_actual_quintals ?? 0} q</p>
+                    </div>
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                      <p className="text-[10px] font-bold uppercase text-ink-soft">In Storage</p>
+                      <p className="mt-1 font-display text-base font-bold text-sky-700">{selectedPlanner.actual_summary?.total_stored_quintals ?? 0} q</p>
+                    </div>
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                      <p className="text-[10px] font-bold uppercase text-ink-soft">Remaining Unsold</p>
+                      <p className="mt-1 font-display text-base font-bold text-emerald-700">{selectedPlanner.actual_summary?.total_remaining_quintals ?? 0} q</p>
+                    </div>
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                      <p className="text-[10px] font-bold uppercase text-ink-soft">Sold Stock</p>
+                      <p className="mt-1 font-display text-base font-bold text-indigo-700">{selectedPlanner.actual_summary?.total_sold_quintals ?? 0} q</p>
+                    </div>
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                      <p className="text-[10px] font-bold uppercase text-ink-soft">Damaged</p>
+                      <p className="mt-1 font-display text-base font-bold text-amber-700">{selectedPlanner.actual_summary?.total_damaged_quintals ?? 0} q</p>
+                    </div>
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                      <p className="text-[10px] font-bold uppercase text-ink-soft">Wastage</p>
+                      <p className="mt-1 font-display text-base font-bold text-rose-700">{selectedPlanner.actual_summary?.total_wasted_quintals ?? 0} q</p>
+                    </div>
+                  </div>
+                  <p className="mt-3 rounded-xl border border-[var(--app-border)] px-3 py-2 text-[11px] text-ink-soft">
+                    {selectedPlanner.actual_summary?.linked_sales_count > 0
+                      ? `Linked Realized Sales (${selectedPlanner.actual_summary.linked_sales_count} record(s)): ₹${selectedPlanner.actual_summary.linked_realized_revenue_inr?.toLocaleString('en-IN')} gross across ${selectedPlanner.actual_summary.linked_sales_quintals} q.`
+                      : 'No realized crop sales recorded yet. Harvested stock is never automatically assumed sold.'}
+                  </p>
+                </GlassCard>
+              </div>
+
+              {/* Harvest Preparation & Checklist */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                <GlassCard className="p-6">
+                  <div className="flex items-center gap-2 border-b border-[var(--app-border)] pb-3">
+                    <Wheat className="h-5 w-5 text-agri" />
+                    <h3 className="font-display text-base font-bold text-ink">Crop-Specific Harvest Preparation</h3>
+                  </div>
+                  <div className="mt-4 space-y-3 text-xs leading-relaxed">
+                    <div className="rounded-xl bg-emerald/5 p-3.5">
+                      <p className="font-bold text-agri">Maturity Indicators ({selectedPlanner.harvest_preparation?.maturity_indicators?.provenance?.replace(/_/g, ' ')})</p>
+                      <p className="mt-1 text-ink">{selectedPlanner.harvest_preparation?.maturity_indicators?.value}</p>
+                    </div>
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3.5">
+                      <p className="font-bold text-ink">Harvesting Method &amp; Timing</p>
+                      <p className="mt-1 text-ink-soft">{selectedPlanner.harvest_preparation?.harvesting_method?.value}</p>
+                      <p className="mt-1.5 text-ink-soft">{selectedPlanner.harvest_preparation?.timing_considerations?.value}</p>
+                    </div>
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                      <strong>PHI &amp; Spray Rule:</strong> {selectedPlanner.harvest_preparation?.timing_considerations?.phi_warning}
+                    </div>
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3.5">
+                      <p className="font-bold text-ink">Labour &amp; Equipment Check</p>
+                      <p className="mt-1 text-ink-soft">{selectedPlanner.harvest_preparation?.labour_requirements?.value}</p>
+                      <ul className="mt-1.5 space-y-0.5 text-ink-soft">
+                        {(selectedPlanner.harvest_preparation?.equipment_and_tools?.items || []).map((eq, i) => (
+                          <li key={i}>• {eq}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="rounded-xl bg-[var(--app-bg)] p-3.5">
+                      <p className="font-bold text-ink">Field Handling &amp; Transport</p>
+                      <p className="mt-1 text-ink-soft">{selectedPlanner.harvest_preparation?.handling_and_transportation?.value}</p>
+                    </div>
+                  </div>
+                </GlassCard>
+
+                {/* Interactive Checklist + Post-Harvest Management */}
+                <div className="space-y-6">
+                  <GlassCard className="p-6">
+                    <div className="flex items-center justify-between border-b border-[var(--app-border)] pb-3">
+                      <div className="flex items-center gap-2">
+                        <ClipboardCheck className="h-5 w-5 text-agri" />
+                        <h3 className="font-display text-base font-bold text-ink">Harvest Readiness Checklist</h3>
+                      </div>
+                      <span className="text-xs font-bold text-agri">
+                        {selectedPlanner.harvest_preparation?.checklist_completed_count}/{selectedPlanner.harvest_preparation?.checklist_total_count} Done
+                      </span>
+                    </div>
+                    <div className="mt-3 space-y-2">
+                      {(selectedPlanner.harvest_preparation?.checklist || []).map((item) => (
+                        <label
+                          key={item.key}
+                          className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2.5 text-xs hover:border-emerald/40"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={item.completed}
+                            onChange={() => handleToggleChecklist(item)}
+                            className="mt-0.5 h-4 w-4 rounded border-emerald text-emerald"
+                          />
+                          <span className={item.completed ? 'line-through text-ink-soft' : 'text-ink'}>{item.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </GlassCard>
+
+                  <GlassCard className="p-6">
+                    <div className="flex items-center gap-2 border-b border-[var(--app-border)] pb-3">
+                      <Warehouse className="h-5 w-5 text-amber-600" />
+                      <h3 className="font-display text-base font-bold text-ink">Post-Harvest Specs &amp; Handling Guidance</h3>
+                    </div>
+
+                    <div className="mt-3 rounded-xl border border-emerald/25 bg-emerald/5 p-3.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <strong className="text-agri">Verified Storage Specifications</strong>
+                        <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-bold text-agri">
+                          {selectedPlanner.post_harvest_management?.verified_storage_specifications?.provenance?.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-ink"><strong>Curing/Drying:</strong> {selectedPlanner.post_harvest_management?.verified_storage_specifications?.curing_drying}</p>
+                      <p className="mt-1 text-ink"><strong>Conditions:</strong> {selectedPlanner.post_harvest_management?.verified_storage_specifications?.storage_conditions}</p>
+                      <p className="mt-1 text-ink"><strong>Shelf Life:</strong> {selectedPlanner.post_harvest_management?.verified_storage_specifications?.shelf_life}</p>
+                    </div>
+
+                    <div className="mt-3 space-y-1.5 rounded-xl bg-[var(--app-bg)] p-3.5 text-xs text-ink-soft">
+                      <p className="font-bold text-ink">
+                        <Truck className="mr-1 inline h-3.5 w-3.5 text-agri" /> Recommended Handling Practices (Agronomic Recommendation):
+                      </p>
+                      <p><strong>Sorting:</strong> {selectedPlanner.post_harvest_management?.management_recommendations?.sorting}</p>
+                      <p><strong>Grading:</strong> {selectedPlanner.post_harvest_management?.management_recommendations?.grading}</p>
+                      <p><strong>Cleaning:</strong> {selectedPlanner.post_harvest_management?.management_recommendations?.cleaning}</p>
+                      <p><strong>Packaging:</strong> {selectedPlanner.post_harvest_management?.management_recommendations?.packaging}</p>
+                      <p><strong>Quality &amp; Transport:</strong> {selectedPlanner.post_harvest_management?.management_recommendations?.quality_preservation}</p>
+                    </div>
+                  </GlassCard>
+                </div>
+              </div>
+
+              {/* Actual Harvest Recording & Historical Rounds */}
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
+                <GlassCard className="p-6 lg:col-span-2">
+                  <div className="flex items-center justify-between border-b border-[var(--app-border)] pb-3">
+                    <div className="flex items-center gap-2">
+                      <Plus className="h-5 w-5 text-agri" />
+                      <h3 className="font-display text-base font-bold text-ink">
+                        {editingRecordId ? 'Edit Harvest Record' : 'Record Actual Harvest'}
+                      </h3>
+                    </div>
+                    {editingRecordId && (
+                      <button
+                        type="button"
+                        onClick={() => { setEditingRecordId(null); setRecQuantity(''); setRecStorage('0'); setRecSold('0'); setRecNotes('') }}
+                        className="text-xs font-semibold text-ink-soft hover:text-ink"
+                      >
+                        Cancel Edit
+                      </button>
+                    )}
+                  </div>
+
+                  <form onSubmit={handleSaveHarvestRecord} className="mt-4 space-y-3 text-xs">
+                    <p className="rounded-lg bg-[var(--app-bg)] px-3 py-2 font-semibold text-ink">
+                      Crop: {selectedPlanner.crop_name}{selectedPlanner.plot_name ? ` · Plot: ${selectedPlanner.plot_name}` : ''}
+                    </p>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-bold text-ink-soft">Harvest Date</label>
+                        <input
+                          type="date"
+                          required
+                          value={recDate}
+                          onChange={(e) => setRecDate(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-3 py-2 text-ink"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-ink-soft">Harvest Round #</label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="100"
+                          required
+                          value={recRound}
+                          onChange={(e) => setRecRound(Number(e.target.value) || 1)}
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-3 py-2 text-ink"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-bold text-ink-soft">Harvested Quantity</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          required
+                          value={recQuantity}
+                          onChange={(e) => setRecQuantity(e.target.value)}
+                          placeholder="e.g. 24.5"
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-3 py-2 text-ink"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-ink-soft">Unit</label>
+                        <select
+                          value={recUnit}
+                          onChange={(e) => setRecUnit(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-3 py-2 text-ink"
+                        >
+                          <option value="quintals">Quintals (100 kg)</option>
+                          <option value="tonnes">Tonnes (1,000 kg)</option>
+                          <option value="kg">Kilograms (kg)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block font-bold text-ink-soft">Quality Grade</label>
+                        <select
+                          value={recGrade}
+                          onChange={(e) => setRecGrade(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-2 py-2 text-ink"
+                        >
+                          {QUALITY_GRADES.map((g) => <option key={g} value={g}>{g}</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-bold text-ink-soft">Damaged ({recUnit})</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={recDamaged}
+                          onChange={(e) => setRecDamaged(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-2.5 py-2 text-ink"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-ink-soft">Wastage ({recUnit})</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={recWastage}
+                          onChange={(e) => setRecWastage(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-2.5 py-2 text-ink"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-bold text-ink-soft">Placed in Storage ({recUnit})</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={recStorage}
+                          onChange={(e) => setRecStorage(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-2.5 py-2 text-ink"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-ink-soft">Immediately Sold ({recUnit})</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={recSold}
+                          onChange={(e) => setRecSold(e.target.value)}
+                          className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white px-2.5 py-2 text-ink"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-ink-soft">Notes (Moisture, Buyer/Storage Lot)</label>
+                      <textarea
+                        rows={2}
+                        value={recNotes}
+                        onChange={(e) => setRecNotes(e.target.value)}
+                        placeholder="E.g., 1st picking in plastic crates, stored in ventilated shed…"
+                        className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-white p-2.5 text-ink"
+                      />
+                    </div>
+
+                    <label className="flex items-start gap-2 pt-1 font-semibold text-ink">
+                      <input
+                        type="checkbox"
+                        checked={confirmRecordSave}
+                        onChange={(e) => setConfirmRecordSave(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-emerald text-emerald"
+                      />
+                      <span>I confirm these harvest quantities, date, and round number are accurate to save.</span>
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={!confirmRecordSave || savingRecord || !recQuantity}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald to-forest px-4 py-2.5 text-sm font-semibold text-white shadow-glow disabled:opacity-50"
+                    >
+                      <ShieldCheck className="h-4 w-4" />
+                      {savingRecord ? 'Saving Record…' : editingRecordId ? 'Confirm & Update Harvest Record' : 'Confirm & Save Harvest Record'}
+                    </button>
+                  </form>
+                </GlassCard>
+
+                {/* Historical Harvest Records */}
+                <GlassCard className="p-6 lg:col-span-3">
+                  <div className="flex items-center justify-between border-b border-[var(--app-border)] pb-3">
+                    <div className="flex items-center gap-2">
+                      <Layers className="h-5 w-5 text-agri" />
+                      <h3 className="font-display text-base font-bold text-ink">Actual Harvest History ({allRecords.length})</h3>
+                    </div>
+                  </div>
+
+                  {allRecords.length === 0 ? (
+                    <div className="mt-4 rounded-xl border border-dashed border-[var(--app-border)] p-6 text-center text-xs text-ink-soft">
+                      No actual harvest records logged yet. Use the form on the left to record harvest rounds per crop and plot.
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {allRecords.map((rec) => (
+                        <div key={rec.id} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 text-xs">
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-display text-sm font-bold text-ink">
+                                  {rec.crop_name}{rec.variety ? ` (${rec.variety})` : ''} — Round {rec.round_number}
+                                </span>
+                                <span className="rounded-full bg-emerald/15 px-2 py-0.5 text-[10px] font-bold text-agri">
+                                  {rec.quality_grade}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-ink-soft">
+                                Date: <strong>{rec.harvest_date}</strong>
+                                {rec.plot_name && <> · Plot: <strong>{rec.plot_name}</strong></>}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => startEditRecord(rec)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--app-border)] px-2.5 py-1 text-[11px] font-semibold text-ink hover:border-emerald"
+                            >
+                              <Edit3 className="h-3 w-3" /> Edit
+                            </button>
+                          </div>
+
+                          <div className="mt-2.5 flex flex-wrap gap-2 text-[11px]">
+                            <span className="rounded-lg bg-emerald/10 px-2.5 py-1 font-bold text-agri">
+                              Net Harvested: {rec.actual_quantity} {rec.quantity_unit} ({rec.actual_quantity_quintals} q)
+                            </span>
+                            {(rec.storage_quantity ?? 0) > 0 && (
+                              <span className="rounded-lg bg-sky-50 px-2.5 py-1 font-semibold text-sky-800">
+                                Stored: {rec.storage_quantity} {rec.quantity_unit}
+                              </span>
+                            )}
+                            {(rec.sold_quantity ?? 0) > 0 && (
+                              <span className="rounded-lg bg-indigo-50 px-2.5 py-1 font-semibold text-indigo-800">
+                                Sold: {rec.sold_quantity} {rec.quantity_unit}
+                              </span>
+                            )}
+                            {rec.remaining_quantity != null && (
+                              <span className="rounded-lg bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800">
+                                Unsold Rem.: {rec.remaining_quantity} {rec.quantity_unit}
+                              </span>
+                            )}
+                            <span className="rounded-lg bg-amber-50 px-2.5 py-1 font-semibold text-amber-800">
+                              Damaged: {rec.damaged_quantity} {rec.quantity_unit}
+                            </span>
+                            <span className="rounded-lg bg-rose-50 px-2.5 py-1 font-semibold text-rose-800">
+                              Wastage: {rec.wastage_quantity} {rec.quantity_unit}
+                            </span>
+                            {rec.historical_crop_mismatch && (
+                              <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-semibold text-slate-700">
+                                Prior Crop History (Preserved)
+                              </span>
+                            )}
+                          </div>
+                          {rec.notes && <p className="mt-2 text-ink-soft">Note: {rec.notes}</p>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </GlassCard>
+              </div>
+            </>
+          )}
         </>
       )}
     </div>

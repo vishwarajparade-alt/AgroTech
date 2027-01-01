@@ -1,376 +1,1104 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  ArrowUpRight,
+  AlertTriangle,
   BarChart3,
-  Bug,
-  CalendarDays,
   CheckCircle2,
-  Clock3,
   Download,
-  Eye,
   FileText,
-  FlaskConical,
-  Leaf,
-  LineChart,
+  IndianRupee,
+  Layers,
+  Lock,
+  Pencil,
+  PlusCircle,
   Printer,
-  Search,
-  Sprout,
+  RefreshCw,
+  Scale,
+  Trash2,
+  TrendingUp,
   Wallet,
-  X,
 } from 'lucide-react'
 import SectionHeader from '../../components/shared/SectionHeader.jsx'
 import GlassCard from '../../components/shared/GlassCard.jsx'
+import StatsCard from '../../components/shared/StatsCard.jsx'
 import { PageLoader } from '../../components/shared/Loader.jsx'
 import { useToast } from '../../components/shared/Toast.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
-import { generateFarmReport, getReports } from '../../services/reportService.js'
+import { useAppMode } from '../../context/AppModeContext.jsx'
+import { getFarmDashboardSummary } from '../../services/farmerService.js'
+import { getHarvestRecords } from '../../services/harvestService.js'
+import {
+  deleteCropSale,
+  downloadFinancialExport,
+  downloadLifecycleExport,
+  generateFarmReport,
+  getBudgetVsActual,
+  getCompleteLifecycleReport,
+  getFinancialDashboard,
+  getReports,
+  getStructuredFinancialReport,
+  recordCropSale,
+  updateCropSale,
+} from '../../services/reportService.js'
 
-const FORMAT_FILTERS = ['All', 'CSV']
-
-const REPORT_META = {
-  recommendation: {
-    label: 'Crop planning',
-    icon: Sprout,
-    iconClass: 'bg-primary/10 text-primary',
-    description: 'Crop fit, soil match, water needs, and planting guidance.',
-    sections: ['Recommended crop and alternatives', 'Soil and water fit', 'Season and planting guidance'],
-  },
-  soil: {
-    label: 'Soil health',
-    icon: FlaskConical,
-    iconClass: 'bg-accent-2/10 text-accent-2',
-    description: 'Soil readings, nutrient signals, and practical next steps.',
-    sections: ['Soil health score', 'Nutrient readings', 'Improvement actions'],
-  },
-  disease: {
-    label: 'Crop health',
-    icon: Bug,
-    iconClass: 'bg-danger/10 text-danger',
-    description: 'Leaf diagnosis, confidence, treatment guidance, and cautions.',
-    sections: ['Detected condition', 'Treatment guidance', 'Follow-up and safety notes'],
-  },
-  budget: {
-    label: 'Farm finance',
-    icon: Wallet,
-    iconClass: 'bg-success/10 text-success',
-    description: 'Whole-farm budget, local quotes, and savings opportunities.',
-    sections: ['Budget assumptions', 'Cost breakdown', 'Remaining budget and savings tips'],
-  },
-  market: {
-    label: 'Market intelligence',
-    icon: LineChart,
-    iconClass: 'bg-info/10 text-info',
-    description: 'Price movement, demand signals, nearby markets, and timing.',
-    sections: ['Current price signals', 'Demand and supply view', 'Sell timing and market options'],
-  },
-  season: {
-    label: 'Season review',
-    icon: CalendarDays,
-    iconClass: 'bg-primary/10 text-primary',
-    description: 'A joined view of your crop, weather, risk, market, and farm actions.',
-    sections: ['Season performance', 'Decision Engine signals', 'Next season priorities'],
-  },
+function fmtINR(val) {
+  if (val == null || !Number.isFinite(Number(val))) return 'Incomplete'
+  const num = Number(val)
+  const formatted = Math.abs(num).toLocaleString('en-IN', { maximumFractionDigits: 2 })
+  return num < 0 ? `-₹${formatted}` : `₹${formatted}`
 }
 
-function getReportMeta(report) {
-  const title = report.title.toLowerCase()
-  if (title.includes('soil')) return REPORT_META.soil
-  if (title.includes('disease')) return REPORT_META.disease
-  if (title.includes('budget')) return REPORT_META.budget
-  if (title.includes('market')) return REPORT_META.market
-  if (title.includes('season')) return REPORT_META.season
-  return REPORT_META.recommendation
-}
-
-function reportDate(report) {
-  if (!report?.generatedAt) return 'Date unavailable'
-  const date = new Date(report.generatedAt)
-  return Number.isNaN(date.getTime())
-    ? 'Date unavailable'
-    : date.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
-}
-
-function csvCell(value) {
-  const text = String(value ?? '')
-  return `"${text.replaceAll('"', '""')}"`
-}
-
-function downloadReportCsv(report) {
-  const summary = report.summary || {}
-  const profile = summary.profile || {}
-  const history = Array.isArray(summary.seasonRecords) ? summary.seasonRecords : []
-  const rows = [
-    ['AgroTech AI farm report'],
-    ['Report title', report.title],
-    ['Generated at', report.generatedAt],
-    ['Data source', report.source],
-    [],
-    ['Farm profile'],
-    ['Field', 'Value'],
-    ...Object.entries(profile),
-    [],
-    ['Season records'],
-    ['Season', 'Crop', 'Yield', 'Revenue', 'Profit', 'Risk', 'Score', 'Logged at'],
-    ...history.map((entry) => [entry.season, entry.crop, entry.yield, entry.revenue, entry.profit, entry.risk, entry.score, entry.loggedAt]),
-    [],
-    ['Data note', summary.dataNote || 'Contains the information saved in the farmer record when this report was generated.'],
-  ]
-  const content = rows.map((row) => row.map(csvCell).join(',')).join('\n')
-  const blob = new Blob([`\ufeff${content}`], { type: 'text/csv;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = `${report.title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'farm-report'}.csv`
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  URL.revokeObjectURL(url)
-}
+const REPORT_TYPES = [
+  { id: 'farm_financial', label: 'A. Farm Financial Report (Income, Expenses & Net P/L)' },
+  { id: 'crop_performance', label: 'B. Crop Performance Report (Acreage, Yield, Sales & Profit)' },
+  { id: 'harvest_and_sales', label: 'C. Harvest & Sales Report (Lots, Sold & Unsold Stock)' },
+  { id: 'budget_vs_actual', label: 'D. Budget vs Actual Report (Original, Revised & Variance)' },
+  { id: 'market_selling', label: 'E. Market Selling Report (Actual Rates & Historical Reference)' },
+]
 
 export default function ReportsPage() {
   const { user } = useAuth()
-  const [reports, setReports] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [query, setQuery] = useState('')
-  const [format, setFormat] = useState('All')
-  const [selectedReport, setSelectedReport] = useState(null)
-  const [loadingError, setLoadingError] = useState('')
-  const [isGenerating, setIsGenerating] = useState(false)
+  const { appMode, isDailyUse, setAppMode } = useAppMode()
   const { showToast } = useToast()
 
-  useEffect(() => {
-    let active = true
-    getReports()
-      .then((data) => {
-        if (active) setReports(data)
-      })
-      .catch((error) => {
-        if (active) setLoadingError(error.response?.data?.detail || error.message || 'Could not load your farm reports.')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => { active = false }
-  }, [])
+  const [activeTab, setActiveTab] = useState('overview')
+  const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
 
-  const visibleReports = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase()
-    return reports.filter((report) => {
-      const matchesFormat = format === 'All' || report.format === format
-      const matchesQuery = !normalizedQuery || `${report.title} ${reportDate(report)} ${report.format}`.toLowerCase().includes(normalizedQuery)
-      return matchesFormat && matchesQuery
-    })
-  }, [format, query, reports])
+  // Filters
+  const [startDate, setStartDate] = useState('')
+  const [endDate, setEndDate] = useState('')
+  const [cropFilter, setCropFilter] = useState('')
 
-  const latestReport = reports[0]
-  const crop = user?.currentCrop || 'Soybean'
-  const season = user?.season || 'Kharif 2026'
-  const location = [user?.district, user?.state].filter(Boolean).join(', ') || 'Your farm'
+  // Data
+  const [dashboard, setDashboard] = useState(null)
+  const [budgetVsActual, setBudgetVsActual] = useState(null)
+  const [allocations, setAllocations] = useState([])
+  const [harvestRecords, setHarvestRecords] = useState([])
+  const [snapshots, setSnapshots] = useState([])
+  const [reportType, setReportType] = useState('farm_financial')
+  const [structuredReport, setStructuredReport] = useState(null)
+  const [lifecycleReport, setLifecycleReport] = useState(null)
+  const [exporting, setExporting] = useState(false)
 
-  const generateReport = async () => {
-    setIsGenerating(true)
+  // Sale Form State
+  const [editingSaleId, setEditingSaleId] = useState(null)
+  const [saleAllocId, setSaleAllocId] = useState('')
+  const [saleHarvestId, setSaleHarvestId] = useState('')
+  const [saleDate, setSaleDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [qtySold, setQtySold] = useState('')
+  const [qtyUnit, setQtyUnit] = useState('quintal')
+  const [sellingPrice, setSellingPrice] = useState('')
+  const [priceUnit, setPriceUnit] = useState('quintal')
+  const [buyerName, setBuyerName] = useState('')
+  const [mandiName, setMandiName] = useState('')
+  const [transportCost, setTransportCost] = useState('0')
+  const [commissionCost, setCommissionCost] = useState('0')
+  const [marketFeeCost, setMarketFeeCost] = useState('0')
+  const [otherSellCost, setOtherSellCost] = useState('0')
+  const [saleNotes, setSaleNotes] = useState('')
+  const [saleConfirmed, setSaleConfirmed] = useState(false)
+  const [savingSale, setSavingSale] = useState(false)
+
+  const loadAll = useCallback(async (isInitial = false) => {
+    if (isDailyUse) {
+      setLoading(false)
+      setRefreshing(false)
+      return
+    }
+    if (isInitial) setLoading(true)
+    else setRefreshing(true)
+    setErrorMsg('')
     try {
-      const report = await generateFarmReport()
-      setReports((current) => [report, ...current])
-      setSelectedReport(report)
-      showToast('Your farm-data report is ready to export.', 'success')
-    } catch (error) {
-      showToast(error.response?.data?.detail || error.message || 'Could not generate the report.', 'error')
+      const filters = {
+        startDate: startDate || null,
+        endDate: endDate || null,
+        crop: cropFilter || null,
+      }
+      const [dashRes, bvaRes, farmSumRes, harvRes, snapRes, repRes, lifeRes] = await Promise.allSettled([
+        getFinancialDashboard(filters),
+        getBudgetVsActual(filters),
+        getFarmDashboardSummary(),
+        getHarvestRecords(),
+        getReports(),
+        getStructuredFinancialReport({ reportType, ...filters }),
+        getCompleteLifecycleReport({ mode: appMode, ...filters }),
+      ])
+      if (dashRes.status === 'fulfilled') setDashboard(dashRes.value)
+      else setErrorMsg(dashRes.reason?.response?.data?.detail || 'Could not load farm financial ledger.')
+      if (bvaRes.status === 'fulfilled') setBudgetVsActual(bvaRes.value)
+      if (farmSumRes.status === 'fulfilled') {
+        const allocs = farmSumRes.value?.allocations || []
+        setAllocations(allocs)
+        setSaleAllocId((prev) => prev || allocs[0]?.id || '')
+      }
+      if (harvRes.status === 'fulfilled') setHarvestRecords(harvRes.value?.records || [])
+      if (snapRes.status === 'fulfilled') setSnapshots(snapRes.value || [])
+      if (repRes.status === 'fulfilled') setStructuredReport(repRes.value)
+      if (lifeRes.status === 'fulfilled') setLifecycleReport(lifeRes.value)
     } finally {
-      setIsGenerating(false)
+      setLoading(false)
+      setRefreshing(false)
+    }
+  }, [appMode, cropFilter, endDate, isDailyUse, reportType, startDate])
+
+  useEffect(() => {
+    if (user) {
+      loadAll(true)
+    } else {
+      setLoading(false)
+    }
+  }, [user, loadAll])
+
+  const matchingHarvests = useMemo(
+    () => harvestRecords.filter((h) => !saleAllocId || h.allocation_id === saleAllocId),
+    [harvestRecords, saleAllocId]
+  )
+
+  const resetSaleForm = () => {
+    setEditingSaleId(null)
+    setSaleHarvestId('')
+    setQtySold('')
+    setSellingPrice('')
+    setBuyerName('')
+    setMandiName('')
+    setTransportCost('0')
+    setCommissionCost('0')
+    setMarketFeeCost('0')
+    setOtherSellCost('0')
+    setSaleNotes('')
+    setSaleConfirmed(false)
+  }
+
+  const handleSaveSale = async (e) => {
+    e.preventDefault()
+    if (!saleAllocId) {
+      showToast('Select a crop allocation before recording a sale.', 'error')
+      return
+    }
+    if (!saleConfirmed) {
+      showToast('Please tick confirmation before saving an actual crop sale.', 'error')
+      return
+    }
+    setSavingSale(true)
+    try {
+      const payload = {
+        allocation_id: saleAllocId,
+        harvest_record_id: saleHarvestId || null,
+        sale_date: saleDate,
+        quantity_sold: Number(qtySold),
+        quantity_unit: qtyUnit,
+        actual_selling_price: Number(sellingPrice),
+        selling_price_unit: priceUnit,
+        buyer_or_market_name: buyerName,
+        mandi_name: mandiName || buyerName,
+        transport_expenses: Number(transportCost || 0),
+        commission: Number(commissionCost || 0),
+        market_fees: Number(marketFeeCost || 0),
+        other_selling_expenses: Number(otherSellCost || 0),
+        notes: saleNotes,
+        confirmed: true,
+      }
+      if (editingSaleId) {
+        await updateCropSale(editingSaleId, payload)
+        showToast('Crop sale record updated.', 'success')
+      } else {
+        await recordCropSale(payload)
+        showToast('Actual crop sale recorded.', 'success')
+      }
+      resetSaleForm()
+      await loadAll(false)
+    } catch (err) {
+      const detail = err?.response?.data?.detail
+      showToast((typeof detail === 'object' ? detail?.message : detail) || 'Could not save crop sale.', 'error')
+    } finally {
+      setSavingSale(false)
     }
   }
 
-  const exportReport = (report) => {
-    downloadReportCsv(report)
-    showToast(`Downloaded ${report.title} as CSV.`, 'success')
+  const handleDeleteSale = async (saleId) => {
+    try {
+      await deleteCropSale(saleId, true)
+      showToast('Sale record removed.', 'success')
+      await loadAll(false)
+    } catch (err) {
+      const detail = err?.response?.data?.detail
+      showToast((typeof detail === 'object' ? detail?.message : detail) || 'Could not delete sale.', 'error')
+    }
   }
 
-  if (loading) return <PageLoader label="Gathering your farm reports…" />
+  const handleExport = async (format) => {
+    setExporting(true)
+    try {
+      await downloadFinancialExport({
+        reportType,
+        format,
+        startDate: startDate || null,
+        endDate: endDate || null,
+        crop: cropFilter || null,
+      })
+      showToast(`Exported ${format.toUpperCase()} financial report.`, 'success')
+    } catch {
+      showToast(`Could not export ${format.toUpperCase()} report.`, 'error')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleSaveSnapshot = async () => {
+    try {
+      await generateFarmReport(`${cropFilter || 'Farm'} Financial Snapshot`)
+      showToast('Saved snapshot to your farm report archive.', 'success')
+      loadAll(false)
+    } catch {
+      showToast('Could not save report snapshot.', 'error')
+    }
+  }
+
+  const handleLifecycleExport = async (format) => {
+    setExporting(true)
+    try {
+      await downloadLifecycleExport({
+        format,
+        mode: appMode,
+        startDate: startDate || null,
+        endDate: endDate || null,
+        crop: cropFilter || null,
+      })
+      showToast(`Downloaded Complete Farm Lifecycle ${format.toUpperCase()} report.`, 'success')
+    } catch {
+      showToast(`Could not export lifecycle ${format.toUpperCase()} report.`, 'error')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  if (loading) return <PageLoader label="Loading Farm Financial & Sales Ledger…" />
+
+  if (isDailyUse) {
+    return (
+      <div className="space-y-6 pb-16">
+        <SectionHeader
+          eyebrow="My Farm · Private Financial & Lifecycle Reports"
+          title="Farm Reports, Sales & Lifecycle Analysis"
+          description="Complete financial ledgers, crop-wise performance, and downloadable reports."
+        />
+        <GlassCard className="p-6">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-ink">Restricted in Daily Use Mode</h2>
+                <p className="mt-1 text-sm text-ink-soft">
+                  Daily Use mode never exposes your private farm financial ledgers, actual sales, harvest quantities, or downloadable PDF reports. Switch to My Farm mode to access your farm report.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAppMode('my_farm')}
+              className="rounded-xl bg-gradient-to-r from-forest to-emerald px-4 py-2.5 text-xs font-bold text-white shadow-sm"
+            >
+              Switch to My Farm
+            </button>
+          </div>
+        </GlassCard>
+      </div>
+    )
+  }
+
+  if (!user) {
+    return (
+      <GlassCard className="p-8 text-center text-sm text-ink-soft">
+        Please log in to view your farm sales records, profit/loss analysis, and downloadable reports.
+      </GlassCard>
+    )
+  }
+
+  const ov = dashboard?.overview || {}
+  const cropRows = dashboard?.crop_performance || []
+  const salesRows = dashboard?.sales || []
 
   return (
-    <div className="space-y-6">
-      <SectionHeader
-        eyebrow="Farm Reports"
-        title="Your farm story, ready to share"
-        description="Review the crop, soil, health, finance, market, and season reports created from your AgroTech AI workspace."
-        action={
-          <button
-            type="button"
-            onClick={generateReport}
-            disabled={isGenerating}
-            className="btn-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:cursor-wait disabled:opacity-70"
-          >
-            <FileText className="h-4 w-4" /> {isGenerating ? 'Generating…' : 'Generate farm report'}
-          </button>
-        }
-      />
-
-      <GlassCard className="overflow-hidden p-0">
-        <div className="relative overflow-hidden bg-gradient-to-br from-primary-dark via-primary to-primary-bright px-5 py-6 text-white sm:px-7">
-          <div className="pointer-events-none absolute -right-16 -top-20 h-56 w-56 rounded-full bg-accent/20 blur-3xl" />
-          <div className="pointer-events-none absolute -bottom-24 left-1/3 h-48 w-48 rounded-full bg-white/10 blur-3xl" />
-          <div className="relative grid gap-6 lg:grid-cols-[1.3fr_1fr] lg:items-end">
-            <div>
-              <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-white/85">
-                <Leaf className="h-3.5 w-3.5 text-accent" /> {season} · {location}
-              </div>
-              <h2 className="max-w-xl font-display text-2xl font-bold leading-tight sm:text-3xl">
-                One clear view of every decision made for your farm.
-              </h2>
-              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-white/75">
-                Keep your recommendations, observations, and planning numbers together for your next farm visit, family discussion, or local advisor review.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
-              <div className="rounded-2xl border border-white/15 bg-white/10 p-3 backdrop-blur-sm">
-                <p className="text-2xl font-bold tabular-nums">{reports.length}</p>
-                <p className="mt-1 text-[11px] text-white/70">Reports ready</p>
-              </div>
-              <div className="rounded-2xl border border-white/15 bg-white/10 p-3 backdrop-blur-sm">
-                <p className="text-2xl font-bold tabular-nums">{reports.filter((report) => report.format === 'CSV').length}</p>
-                <p className="mt-1 text-[11px] text-white/70">CSV exports</p>
-              </div>
-              <div className="rounded-2xl border border-white/15 bg-white/10 p-3 backdrop-blur-sm">
-                <p className="text-2xl font-bold tabular-nums">{reports.reduce((total, report) => total + Number(report.summary?.recordCount || 0), 0)}</p>
-                <p className="mt-1 text-[11px] text-white/70">Season records saved</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid gap-4 border-t border-border bg-surface/70 p-4 sm:grid-cols-3 sm:p-5">
-          <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary"><Sprout className="h-4.5 w-4.5" /></span>
-            <div><p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Current crop</p><p className="text-sm font-bold text-ink">{crop}</p></div>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/15 text-accent-strong"><BarChart3 className="h-4.5 w-4.5" /></span>
-            <div><p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Latest report</p><p className="text-sm font-bold text-ink">{latestReport?.date || 'No reports yet'}</p></div>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-success/10 text-success"><CheckCircle2 className="h-4.5 w-4.5" /></span>
-            <div><p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Farm record</p><p className="text-sm font-bold text-ink">{user?.farmArea || 'Profile connected'}</p></div>
-          </div>
-        </div>
-      </GlassCard>
-
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="font-display text-lg font-bold text-ink">Report library</p>
-          <p className="mt-0.5 text-xs text-ink-soft">Saved snapshots of your actual farmer profile and season records.</p>
-        </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <label className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2 text-sm text-muted shadow-sm">
-            <Search className="h-4 w-4" />
-            <span className="sr-only">Search reports</span>
-            <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search reports" className="w-full bg-transparent text-sm text-ink outline-none placeholder:text-muted sm:w-48" />
-          </label>
-          <div className="flex items-center gap-1 rounded-xl border border-border bg-surface p-1 shadow-sm" aria-label="Filter by report format">
-            {FORMAT_FILTERS.map((option) => (
-              <button
-                key={option}
-                type="button"
-                onClick={() => setFormat(option)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${format === option ? 'bg-tint text-primary' : 'text-muted hover:bg-tint/60 hover:text-primary'}`}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
-        </div>
+    <div className="space-y-6 pb-16">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <SectionHeader
+          eyebrow="Session 10 · Actual Cashflows & P/L"
+          title="Farm Reports, Sales & Profit/Loss Analysis"
+          description="Record actual crop sales, separate cultivation and selling expenses cleanly, track unsold harvest stock, and export verified PDF/CSV reports."
+        />
+        <button
+          type="button"
+          onClick={() => loadAll(false)}
+          disabled={refreshing}
+          className="inline-flex items-center gap-1.5 self-start rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2 text-xs font-semibold text-ink hover:border-emerald/40 hover:text-agri"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          Refresh Ledger
+        </button>
       </div>
 
-      {loadingError ? (
-        <GlassCard className="p-8 text-center">
-          <p className="font-semibold text-ink">We couldn’t load your reports</p>
-          <p className="mt-2 text-sm text-ink-soft">{loadingError}</p>
-        </GlassCard>
-      ) : visibleReports.length ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {visibleReports.map((report) => {
-            const meta = getReportMeta(report)
-            const Icon = meta.icon
-            return (
-              <GlassCard key={report.id} className="group p-5">
-                <div className="flex items-start gap-4">
-                  <span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${meta.iconClass}`}>
-                    <Icon className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <p className="font-display text-sm font-bold text-ink">{report.title}</p>
-                        <p className="mt-1 text-xs font-semibold text-primary">{meta.label}</p>
-                      </div>
-                      <span className="rounded-full bg-tint px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-primary">{report.format}</span>
-                    </div>
-                    <p className="mt-3 text-xs leading-relaxed text-ink-soft">{meta.description}</p>
-                    <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-[11px] text-muted">
-                      <span className="inline-flex items-center gap-1.5"><CalendarDays className="h-3.5 w-3.5" /> {reportDate(report)}</span>
-                      <span className="inline-flex items-center gap-1.5"><Clock3 className="h-3.5 w-3.5" /> {report.summary?.recordCount || 0} season records</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-                  <button type="button" onClick={() => setSelectedReport(report)} className="inline-flex items-center gap-1.5 rounded-lg bg-tint px-3 py-2 text-xs font-semibold text-primary hover:bg-primary/15">
-                    <Eye className="h-3.5 w-3.5" /> Preview report
-                  </button>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" onClick={() => exportReport(report)} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-semibold text-ink hover:border-primary/30 hover:text-primary">
-                      <Download className="h-3.5 w-3.5" /> Download CSV
-                    </button>
-                    <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-semibold text-muted hover:border-primary/30 hover:text-primary">
-                      <Printer className="h-3.5 w-3.5" /> Print
-                    </button>
-                  </div>
-                </div>
-              </GlassCard>
-            )
-          })}
+      {/* Filters */}
+      <GlassCard className="p-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <div>
+            <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">From Date</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs text-ink"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">To Date</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs text-ink"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">Filter by Crop</label>
+            <input
+              type="text"
+              value={cropFilter}
+              onChange={(e) => setCropFilter(e.target.value)}
+              placeholder="e.g. Soybean"
+              className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs text-ink"
+            />
+          </div>
+          <div className="flex items-end gap-2">
+            <button
+              type="button"
+              onClick={() => { setStartDate(''); setEndDate(''); setCropFilter('') }}
+              className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1.5 text-xs font-semibold text-ink-soft hover:text-ink"
+            >
+              Clear Filters
+            </button>
+          </div>
         </div>
-      ) : (
-        <GlassCard className="p-10 text-center">
-          <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-tint text-primary"><Search className="h-5 w-5" /></span>
-          <p className="mt-4 font-display text-base font-bold text-ink">{reports.length ? 'No matching reports' : 'No farm reports yet'}</p>
-          <p className="mt-1 text-sm text-ink-soft">{reports.length ? 'Try a different title or format filter.' : 'Generate a report to save your current farmer profile and season records.'}</p>
-          {reports.length ? <button type="button" onClick={() => { setQuery(''); setFormat('All') }} className="mt-4 text-sm font-semibold text-primary hover:underline">Clear filters</button> : <button type="button" onClick={generateReport} className="btn-primary mt-4 rounded-xl px-4 py-2.5 text-sm font-semibold">Generate farm report</button>}
+        {errorMsg && <p className="mt-2 text-xs text-danger">{errorMsg}</p>}
+      </GlassCard>
+
+      {/* Top Financial KPIs */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatsCard
+          title="Actual Gross Sales"
+          value={ov.total_gross_revenue != null ? fmtINR(ov.total_gross_revenue) : '₹0 (No sales)'}
+          subtitle={`${ov.total_actual_sales_count || 0} recorded sale(s)`}
+          icon={IndianRupee}
+        />
+        <StatsCard
+          title="Farming + Selling Expenses"
+          value={
+            ov.total_farming_expenses != null
+              ? fmtINR((ov.total_farming_expenses || 0) + (ov.total_selling_expenses || 0))
+              : 'Incomplete'
+          }
+          subtitle={`Cultivation: ${fmtINR(ov.total_farming_expenses)} · Selling: ${fmtINR(ov.total_selling_expenses || 0)}`}
+          icon={Wallet}
+        />
+        <StatsCard
+          title="Actual Net Profit / Loss"
+          value={ov.net_profit_loss != null ? fmtINR(ov.net_profit_loss) : 'Incomplete financial data'}
+          subtitle={ov.profit_loss_label || 'Requires sales & logged expenses'}
+          icon={TrendingUp}
+        />
+        <StatsCard
+          title="Harvested / Sold / Unsold"
+          value={`${ov.total_harvested_quintals ?? 0} / ${ov.total_sold_quintals ?? 0} qtl`}
+          subtitle={`Unsold stock: ${ov.total_unsold_quintals != null ? `${ov.total_unsold_quintals} qtl` : 'No harvests'}`}
+          icon={Layers}
+        />
+      </div>
+
+      {/* Sub-navigation Tabs */}
+      <div className="flex flex-wrap gap-2">
+        {[
+          { id: 'overview', label: 'A. Overview & Completeness', icon: BarChart3 },
+          { id: 'sales', label: 'B. Record Crop Sale', icon: PlusCircle },
+          { id: 'profitability', label: 'C. Crop Profitability', icon: Scale },
+          { id: 'budget', label: 'D. Budget vs Actual', icon: Wallet },
+          { id: 'reports', label: 'E. Reports & Exports', icon: FileText },
+          { id: 'lifecycle', label: 'F. Complete Farm Lifecycle', icon: Layers },
+        ].map((tab) => {
+          const Icon = tab.icon
+          const active = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                active
+                  ? 'bg-gradient-to-r from-forest to-emerald text-white shadow-sm'
+                  : 'border border-[var(--app-border)] bg-[var(--app-surface)] text-ink-soft hover:text-ink'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {tab.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Tab A: Overview & Missing Disclosures */}
+      {activeTab === 'overview' && (
+        <GlassCard className="space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-ink">Financial Completeness &amp; Distinction</h2>
+              <p className="text-xs text-ink-soft">{ov.estimates_disclaimer}</p>
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-xs font-bold ${
+                ov.profit_loss_status === 'final'
+                  ? 'bg-emerald/15 text-agri'
+                  : ov.profit_loss_status === 'provisional'
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-slate-100 text-slate-700'
+              }`}
+            >
+              {ov.profit_loss_label}
+            </span>
+          </div>
+
+          {dashboard?.missing_financial_items?.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950">
+              <p className="flex items-center gap-1.5 font-bold">
+                <AlertTriangle className="h-4 w-4 text-amber-700" />
+                Unrecorded / Incomplete Financial Records ({dashboard.missing_financial_items.length})
+              </p>
+              <ul className="mt-2 list-disc space-y-1 pl-5">
+                {dashboard.missing_financial_items.map((m, idx) => (
+                  <li key={idx}>{m}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {ov.expected_production_estimate_quintals != null && (
+            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]/60 p-3 text-xs text-ink-soft">
+              Expected Seasonal Harvest Estimate (Session 7):{' '}
+              <strong className="text-ink">{ov.expected_production_estimate_quintals} qtl</strong> ·{' '}
+              Actual Harvested Quantity: <strong className="text-agri">{ov.total_harvested_quintals ?? 0} qtl</strong>
+            </div>
+          )}
         </GlassCard>
       )}
 
-      {selectedReport && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-primary-dark/45 px-4 py-6 backdrop-blur-sm" onClick={() => setSelectedReport(null)}>
-          <div role="dialog" aria-modal="true" aria-label={`${selectedReport.title} preview`} onClick={(event) => event.stopPropagation()} className="glass-strong max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-3xl p-6 shadow-pop sm:p-7">
-            {(() => {
-              const meta = getReportMeta(selectedReport)
-              const Icon = meta.icon
-              return (
-                <>
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="flex items-center gap-3">
-                      <span className={`flex h-11 w-11 items-center justify-center rounded-xl ${meta.iconClass}`}><Icon className="h-5 w-5" /></span>
-                      <div><p className="font-display text-lg font-bold text-ink">{selectedReport.title}</p><p className="mt-0.5 text-xs text-muted">{reportDate(selectedReport)} · {selectedReport.format}</p></div>
+      {/* Tab B: Record & Manage Actual Crop Sales */}
+      {activeTab === 'sales' && (
+        <div className="space-y-4">
+          <GlassCard className="p-5">
+            <h2 className="font-display text-base font-bold text-ink">
+              {editingSaleId ? 'Correct Crop Sale Record' : 'Record Actual Crop Sale'}
+            </h2>
+            <p className="mt-1 text-xs text-ink-soft">
+              Actual quantities cannot exceed unsold harvested stock. Selling expenses remain separate from cultivation costs.
+            </p>
+
+            <form onSubmit={handleSaveSale} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Crop Allocation</label>
+                <select
+                  value={saleAllocId}
+                  onChange={(e) => { setSaleAllocId(e.target.value); setSaleHarvestId('') }}
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                >
+                  <option value="">Select crop allocation…</option>
+                  {allocations.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.cropName}{a.plotName ? ` · ${a.plotName}` : ''} ({a.allocatedAcres} ac)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Linked Harvest Lot (Recommended)</label>
+                <select
+                  value={saleHarvestId}
+                  onChange={(e) => setSaleHarvestId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                >
+                  <option value="">Allocation-wide / Manual</option>
+                  {matchingHarvests.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      Round #{h.round_number} ({h.harvest_date}) · {h.actual_quantity} {h.quantity_unit}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Sale Date</label>
+                <input
+                  type="date"
+                  required
+                  value={saleDate}
+                  onChange={(e) => setSaleDate(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Quantity Sold</label>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    type="number"
+                    required
+                    min="0.01"
+                    step="0.01"
+                    value={qtySold}
+                    onChange={(e) => setQtySold(e.target.value)}
+                    placeholder="e.g. 15"
+                    className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                  />
+                  <select
+                    value={qtyUnit}
+                    onChange={(e) => setQtyUnit(e.target.value)}
+                    className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs text-ink"
+                  >
+                    <option value="quintal">Quintals</option>
+                    <option value="kg">kg</option>
+                    <option value="tonne">Tonnes</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Actual Selling Price (₹)</label>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    type="number"
+                    required
+                    min="0.01"
+                    step="0.01"
+                    value={sellingPrice}
+                    onChange={(e) => setSellingPrice(e.target.value)}
+                    placeholder="e.g. 5100"
+                    className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                  />
+                  <select
+                    value={priceUnit}
+                    onChange={(e) => setPriceUnit(e.target.value)}
+                    className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs text-ink"
+                  >
+                    <option value="quintal">/ Quintal</option>
+                    <option value="kg">/ kg</option>
+                    <option value="tonne">/ Tonne</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Buyer / Mandi Name</label>
+                <input
+                  type="text"
+                  required
+                  value={buyerName}
+                  onChange={(e) => setBuyerName(e.target.value)}
+                  placeholder="e.g. Lasalgaon APMC Trader"
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Transport Expense (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={transportCost}
+                  onChange={(e) => setTransportCost(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Commission (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={commissionCost}
+                  onChange={(e) => setCommissionCost(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase text-ink-soft">Market Fees &amp; Other (₹)</label>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={marketFeeCost}
+                    onChange={(e) => setMarketFeeCost(e.target.value)}
+                    placeholder="Fees ₹"
+                    className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs text-ink"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={otherSellCost}
+                    onChange={(e) => setOtherSellCost(e.target.value)}
+                    placeholder="Other ₹"
+                    className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs text-ink"
+                  />
+                </div>
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-3 flex flex-col gap-3 pt-2">
+                <input
+                  type="text"
+                  value={saleNotes}
+                  onChange={(e) => setSaleNotes(e.target.value)}
+                  placeholder="Optional transaction notes (lot moisture, buyer receipt #)"
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+                <label className="flex items-center gap-2 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    checked={saleConfirmed}
+                    onChange={(e) => setSaleConfirmed(e.target.checked)}
+                    className="h-4 w-4 rounded accent-emerald-600"
+                  />
+                  <span>I confirm this is a real crop sale transaction with verified quantity, rate, and selling costs.</span>
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    disabled={savingSale}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-forest to-emerald px-5 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {savingSale ? 'Saving…' : editingSaleId ? 'Confirm Sale Correction' : 'Confirm & Record Sale'}
+                  </button>
+                  {editingSaleId && (
+                    <button
+                      type="button"
+                      onClick={resetSaleForm}
+                      className="rounded-xl border border-[var(--app-border)] px-4 py-2 text-xs font-semibold text-ink-soft"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+              </div>
+            </form>
+          </GlassCard>
+
+          <GlassCard className="p-5">
+            <h3 className="font-display text-sm font-bold text-ink">Recorded Crop Sales ({salesRows.length})</h3>
+            {salesRows.length === 0 ? (
+              <p className="mt-3 text-xs text-ink-soft">No actual crop sales recorded yet.</p>
+            ) : (
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--app-border)] text-[11px] uppercase text-ink-soft">
+                      <th className="py-2 pr-3">Date</th>
+                      <th className="py-2 pr-3">Crop / Plot</th>
+                      <th className="py-2 pr-3">Buyer / Mandi</th>
+                      <th className="py-2 pr-3 text-right">Sold</th>
+                      <th className="py-2 pr-3 text-right">Rate</th>
+                      <th className="py-2 pr-3 text-right">Gross</th>
+                      <th className="py-2 pr-3 text-right">Sell Exp</th>
+                      <th className="py-2 pr-3 text-right">Net Realized</th>
+                      <th className="py-2 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--app-border)]">
+                    {salesRows.map((s) => (
+                      <tr key={s.id}>
+                        <td className="py-2.5 pr-3 font-medium text-ink">{s.sale_date}</td>
+                        <td className="py-2.5 pr-3">
+                          <p className="font-bold text-ink">{s.crop_name}</p>
+                          <p className="text-[11px] text-ink-soft">{s.plot_name || 'Plot'}</p>
+                        </td>
+                        <td className="py-2.5 pr-3 text-ink-soft">{s.mandi_name || s.buyer_or_market_name}</td>
+                        <td className="py-2.5 pr-3 text-right">{s.quantity_sold} {s.quantity_unit}</td>
+                        <td className="py-2.5 pr-3 text-right">{fmtINR(s.actual_selling_price)}/{s.selling_price_unit}</td>
+                        <td className="py-2.5 pr-3 text-right font-semibold text-ink">{fmtINR(s.total_sale_amount)}</td>
+                        <td className="py-2.5 pr-3 text-right text-ink-soft">{fmtINR(s.total_selling_expenses)}</td>
+                        <td className="py-2.5 pr-3 text-right font-bold text-agri">{fmtINR(s.net_sale_realization)}</td>
+                        <td className="py-2.5 text-right">
+                          <div className="inline-flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingSaleId(s.id)
+                                setSaleAllocId(s.allocation_id)
+                                setSaleHarvestId(s.harvest_record_id || '')
+                                setSaleDate(s.sale_date)
+                                setQtySold(String(s.quantity_sold))
+                                setQtyUnit(s.quantity_unit)
+                                setSellingPrice(String(s.actual_selling_price))
+                                setPriceUnit(s.selling_price_unit)
+                                setBuyerName(s.buyer_or_market_name)
+                                setMandiName(s.mandi_name || '')
+                                setTransportCost(String(s.transport_expenses || 0))
+                                setCommissionCost(String(s.commission || 0))
+                                setMarketFeeCost(String(s.market_fees || 0))
+                                setOtherSellCost(String(s.other_selling_expenses || 0))
+                                setSaleNotes(s.notes || '')
+                                setSaleConfirmed(false)
+                              }}
+                              aria-label="Edit sale"
+                              className="rounded p-1 text-ink-soft hover:text-agri"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSale(s.id)}
+                              aria-label="Delete sale"
+                              className="rounded p-1 text-ink-soft hover:text-danger"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </GlassCard>
+        </div>
+      )}
+
+      {/* Tab C: Crop-Wise & Plot-Wise Profitability */}
+      {activeTab === 'profitability' && (
+        <GlassCard className="p-5">
+          <h2 className="font-display text-base font-bold text-ink">Crop-Wise &amp; Plot-Wise Profitability</h2>
+          <p className="mt-1 text-xs text-ink-soft">
+            Actual Net P/L is calculated only when actual sales AND actual farming expenses exist. Budget estimates are shown separately.
+          </p>
+          {cropRows.length === 0 ? (
+            <p className="mt-4 text-xs text-ink-soft">No crop allocations match your filter.</p>
+          ) : (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[840px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--app-border)] text-[11px] uppercase text-ink-soft">
+                    <th className="py-2 pr-3">Crop / Plot</th>
+                    <th className="py-2 pr-3 text-right">Acres</th>
+                    <th className="py-2 pr-3 text-right">Harvest / Sold / Unsold</th>
+                    <th className="py-2 pr-3 text-right">Gross Sales</th>
+                    <th className="py-2 pr-3 text-right">Farm Exp</th>
+                    <th className="py-2 pr-3 text-right">Sell Exp</th>
+                    <th className="py-2 pr-3 text-right">Actual Net P/L</th>
+                    <th className="py-2 pr-3 text-right">Profit / Acre</th>
+                    <th className="py-2">Est. Profit Ref</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--app-border)]">
+                  {cropRows.map((cp) => (
+                    <tr key={cp.allocation_id}>
+                      <td className="py-2.5 pr-3">
+                        <p className="font-bold text-ink">{cp.crop_name}</p>
+                        <p className="text-[11px] text-ink-soft">{cp.plot_name || 'Unassigned plot'}</p>
+                      </td>
+                      <td className="py-2.5 pr-3 text-right">{cp.cultivated_acres}</td>
+                      <td className="py-2.5 pr-3 text-right">
+                        {cp.actual_harvested_quintals ?? '—'} / {cp.quantity_sold_quintals} / {cp.remaining_unsold_quintals ?? '—'} qtl
+                      </td>
+                      <td className="py-2.5 pr-3 text-right">{fmtINR(cp.gross_sales)}</td>
+                      <td className="py-2.5 pr-3 text-right">{fmtINR(cp.farming_expenses)}</td>
+                      <td className="py-2.5 pr-3 text-right">{fmtINR(cp.selling_expenses)}</td>
+                      <td className={`py-2.5 pr-3 text-right font-bold ${(cp.net_profit_loss || 0) < 0 ? 'text-danger' : 'text-agri'}`}>
+                        {cp.net_profit_loss != null ? fmtINR(cp.net_profit_loss) : 'Incomplete'}
+                      </td>
+                      <td className="py-2.5 pr-3 text-right">
+                        {cp.profit_per_acre != null ? fmtINR(cp.profit_per_acre) : '—'}
+                      </td>
+                      <td className="py-2.5 text-[11px] text-ink-soft">
+                        {cp.estimated_reference?.available ? `${fmtINR(cp.estimated_reference.estimated_profit)} (est.)` : 'Unavailable'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </GlassCard>
+      )}
+
+      {/* Tab D: Budget vs Actual */}
+      {activeTab === 'budget' && (
+        <GlassCard className="p-5">
+          <h2 className="font-display text-base font-bold text-ink">Budget vs Actual Cultivation Spend</h2>
+          {!budgetVsActual?.available ? (
+            <p className="mt-3 text-xs text-ink-soft">{budgetVsActual?.message || 'No saved budget plan available yet.'}</p>
+          ) : (
+            <div className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+                <div className="rounded-xl border border-[var(--app-border)] p-3">
+                  <p className="text-ink-soft">Original Budget (v{budgetVsActual.original_budget?.version})</p>
+                  <p className="mt-1 text-base font-bold text-ink">{fmtINR(budgetVsActual.original_budget?.total_planned_investment)}</p>
+                </div>
+                <div className="rounded-xl border border-[var(--app-border)] p-3">
+                  <p className="text-ink-soft">Latest Revised Budget (v{budgetVsActual.latest_revised_budget?.version})</p>
+                  <p className="mt-1 text-base font-bold text-ink">{fmtINR(budgetVsActual.latest_revised_budget?.total_planned_investment)}</p>
+                </div>
+                <div className="rounded-xl border border-[var(--app-border)] p-3">
+                  <p className="text-ink-soft">Actual Cultivation Spend</p>
+                  <p className="mt-1 text-base font-bold text-agri">{fmtINR(budgetVsActual.totals?.actual_farming_expenses)}</p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[680px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--app-border)] text-[11px] uppercase text-ink-soft">
+                      <th className="py-2 pr-3">Crop</th>
+                      <th className="py-2 pr-3 text-right">Original Plan</th>
+                      <th className="py-2 pr-3 text-right">Current Plan</th>
+                      <th className="py-2 pr-3 text-right">Actual Logged</th>
+                      <th className="py-2 pr-3 text-right">Variance</th>
+                      <th className="py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--app-border)]">
+                    {(budgetVsActual.crop_comparisons || []).map((row, i) => (
+                      <tr key={`${row.crop_name}-${i}`}>
+                        <td className="py-2.5 pr-3 font-bold text-ink">{row.crop_name}</td>
+                        <td className="py-2.5 pr-3 text-right">{fmtINR(row.original_planned_budget)}</td>
+                        <td className="py-2.5 pr-3 text-right">{fmtINR(row.current_planned_budget)}</td>
+                        <td className="py-2.5 pr-3 text-right font-semibold text-agri">{fmtINR(row.actual_recorded_expenses)}</td>
+                        <td className="py-2.5 pr-3 text-right">{row.variance_amount != null ? fmtINR(row.variance_amount) : 'Incomplete'}</td>
+                        <td className="py-2.5 text-[11px] text-ink-soft">{row.variance_status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </GlassCard>
+      )}
+
+      {/* Tab E: Structured Reports & PDF/CSV Export */}
+      {activeTab === 'reports' && (
+        <div className="space-y-4">
+          <GlassCard className="p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div className="flex-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">Report Type</label>
+                <select
+                  value={reportType}
+                  onChange={(e) => setReportType(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs font-semibold text-ink"
+                >
+                  {REPORT_TYPES.map((rt) => (
+                    <option key={rt.id} value={rt.id}>{rt.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => handleExport('pdf')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-forest to-emerald px-4 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-60"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export PDF
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => handleExport('csv')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald/35 bg-emerald/10 px-4 py-2 text-xs font-bold text-agri"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--app-border)] px-3.5 py-2 text-xs font-semibold text-ink"
+                >
+                  <Printer className="h-3.5 w-3.5" /> Print
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveSnapshot}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--app-border)] px-3.5 py-2 text-xs font-semibold text-ink"
+                >
+                  Save Snapshot
+                </button>
+              </div>
+            </div>
+
+            {structuredReport && (
+              <div className="mt-5 space-y-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]/50 p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--app-border)] pb-2">
+                  <p className="font-bold text-ink">{structuredReport.title}</p>
+                  <span className="text-[11px] text-ink-soft">
+                    Period: {structuredReport.reporting_period?.start_date} to {structuredReport.reporting_period?.end_date} · Currency: INR
+                  </span>
+                </div>
+                {structuredReport.provenance_notes?.map((n, i) => (
+                  <p key={i} className="text-[11px] text-ink-soft">• {n}</p>
+                ))}
+                {snapshots.length > 0 && (
+                  <p className="pt-1 text-[11px] font-semibold text-agri">
+                    Saved archive snapshots on file: {snapshots.length}
+                  </p>
+                )}
+              </div>
+            )}
+          </GlassCard>
+        </div>
+      )}
+      {/* Tab F: Session 14 Complete Farm Lifecycle Report */}
+      {activeTab === 'lifecycle' && (
+        <div className="space-y-4">
+          <GlassCard className="p-5 space-y-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-display text-base font-bold text-ink">
+                  Complete Farm Lifecycle Operational &amp; Financial Report
+                </h2>
+                <p className="text-xs text-ink-soft">
+                  Strict cashflow separation: estimated budgets &amp; potential unsold harvest benchmarks are never counted as realized profit.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => handleLifecycleExport('pdf')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-forest to-emerald px-4 py-2 text-xs font-bold text-white shadow-sm disabled:opacity-60"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Lifecycle PDF
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => handleLifecycleExport('csv')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald/35 bg-emerald/10 px-4 py-2 text-xs font-bold text-agri disabled:opacity-60"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Lifecycle CSV
+                </button>
+              </div>
+            </div>
+
+            {lifecycleReport ? (
+              <div className="space-y-5">
+                {/* Completeness Bar */}
+                <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]/50 p-3.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-ink">
+                      Lifecycle Data Completeness: {lifecycleReport.data_completeness?.sections_populated ?? 0} / {lifecycleReport.data_completeness?.total_sections ?? 24} sections ({lifecycleReport.data_completeness?.completeness_pct ?? 0}%)
+                    </span>
+                    <span className="text-ink-soft">
+                      Planners: {lifecycleReport.seasonal_plans_summary?.planners_count ?? 0} · Disease Scans: {lifecycleReport.disease_history?.total_records ?? 0} · Governance Audits: {lifecycleReport.governance_and_audit?.audit_events_count ?? 0}
+                    </span>
+                  </div>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--app-surface)]">
+                    <div
+                      className="h-full bg-gradient-to-r from-forest to-emerald"
+                      style={{ width: `${Math.min(100, lifecycleReport.data_completeness?.completeness_pct || 0)}%` }}
+                    />
+                  </div>
+                  {lifecycleReport.data_completeness?.unavailable_sections?.length > 0 && (
+                    <p className="mt-2 text-[11px] text-ink-soft">
+                      Unavailable sections: {lifecycleReport.data_completeness.unavailable_sections.slice(0, 8).join(', ')}
+                    </p>
+                  )}
+                </div>
+
+                {/* Whole-Farm Estimate vs Realized Separation */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                  <div className="rounded-xl border border-[var(--app-border)] p-3">
+                    <p className="text-ink-soft">Estimated Budget (Plan)</p>
+                    <p className="mt-1 text-base font-bold text-ink">
+                      {fmtINR(lifecycleReport.whole_farm_financial_summary?.estimated_budget)}
+                    </p>
+                    <p className="text-[10px] text-ink-soft">Non-realized plan estimate</p>
+                  </div>
+                  <div className="rounded-xl border border-amber-400/40 bg-amber-500/8 p-3">
+                    <p className="text-amber-800 dark:text-amber-300 font-semibold">Potential Unsold Benchmark Value</p>
+                    <p className="mt-1 text-base font-bold text-ink">
+                      {lifecycleReport.whole_farm_financial_summary?.potential_value_of_unsold_harvest != null
+                        ? fmtINR(lifecycleReport.whole_farm_financial_summary.potential_value_of_unsold_harvest)
+                        : 'N/A'}
+                    </p>
+                    <p className="text-[10px] text-ink-soft">Not realized sales revenue</p>
+                  </div>
+                  <div className="rounded-xl border border-[var(--app-border)] p-3">
+                    <p className="text-ink-soft">Actual Realized Revenue / Expenses</p>
+                    <p className="mt-1 text-base font-bold text-agri">
+                      {fmtINR(lifecycleReport.whole_farm_financial_summary?.actual_realized_revenue)}
+                    </p>
+                    <p className="text-[10px] text-ink-soft">
+                      Realized Outflow: {fmtINR(lifecycleReport.whole_farm_financial_summary?.realized_expenses)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-emerald/35 bg-emerald/8 p-3">
+                    <p className="font-semibold text-agri">Realized Net Cash Position</p>
+                    <p className="mt-1 text-base font-bold text-ink">
+                      {lifecycleReport.whole_farm_financial_summary?.realized_net_cash_position != null
+                        ? fmtINR(lifecycleReport.whole_farm_financial_summary.realized_net_cash_position)
+                        : 'Incomplete financial data'}
+                    </p>
+                    <p className="text-[10px] text-ink-soft">
+                      {lifecycleReport.whole_farm_financial_summary?.realized_net_cash_label}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Independent Crop-Wise Lifecycles */}
+                <div className="space-y-2.5">
+                  <h3 className="font-display text-sm font-bold text-ink">
+                    Crop-Wise Independent Lifecycle Breakdown ({lifecycleReport.crop_lifecycles?.length ?? 0})
+                  </h3>
+                  {(lifecycleReport.crop_lifecycles || []).length === 0 ? (
+                    <p className="text-xs text-ink-soft">No crop allocations recorded for the selected filters.</p>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {lifecycleReport.crop_lifecycles.map((cp) => (
+                        <div key={cp.allocation_id} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5 text-xs space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-ink">
+                              {cp.crop_name}{cp.variety ? ` (${cp.variety})` : ''} · {cp.allocated_acres} ac
+                            </span>
+                            <span className="rounded-md border border-[var(--app-border)] px-2 py-0.5 text-[10px] font-semibold">
+                              {cp.plot_name} · {cp.crop_status}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-ink-soft">
+                            Planted: {cp.planting_date || 'N/A'} · Expected Harvest: {cp.expected_harvest_date || 'N/A'} ({cp.expected_harvest_provenance})
+                          </p>
+                          <p className="text-[11px] text-ink-soft">
+                            Tasks (Done/Pend/Skip/Rev): {cp.tasks_summary?.completed}/{cp.tasks_summary?.pending}/{cp.tasks_summary?.skipped}/{cp.tasks_summary?.needs_review} · Disease scans: {cp.disease_records_count}
+                          </p>
+                          <p className="text-[11px] text-ink">
+                            Harvested: {cp.harvest_summary?.actual_harvested_quintals ?? 'N/A'} q · Sold: {cp.harvest_summary?.sold_quintals} q · Unsold: {cp.harvest_summary?.remaining_unsold_quintals ?? 'N/A'} q
+                          </p>
+                          <p className="text-[11px] font-semibold text-agri">
+                            Actual Exp: {fmtINR(cp.financial_summary?.actual_farming_expenses)} · Sales: {fmtINR(cp.financial_summary?.actual_realized_revenue)} · Net Cash: {fmtINR(cp.financial_summary?.realized_net_cash_position)}
+                          </p>
+                        </div>
+                      ))}
                     </div>
-                    <button type="button" onClick={() => setSelectedReport(null)} aria-label="Close report preview" className="rounded-lg p-1.5 text-muted hover:bg-tint hover:text-primary"><X className="h-4 w-4" /></button>
-                  </div>
-                  <div className="mt-6 rounded-2xl bg-tint/60 p-4">
-                    <div className="flex items-center justify-between gap-3"><p className="text-xs font-bold uppercase tracking-wider text-primary">Report context</p><span className="inline-flex items-center gap-1 text-xs font-semibold text-success"><CheckCircle2 className="h-3.5 w-3.5" /> Ready</span></div>
-                    <p className="mt-2 text-sm leading-relaxed text-ink-soft">This snapshot contains your saved {season} {crop} profile and {selectedReport.summary?.recordCount || 0} season records from {location}. It does not add estimated market, weather, soil-test, or diagnosis data.</p>
-                  </div>
-                  <p className="mt-6 text-sm font-bold text-ink">Included in this report</p>
-                  <div className="mt-3 space-y-2">
-                    {meta.sections.map((section) => <div key={section} className="flex items-center gap-2 rounded-xl border border-border bg-surface px-3 py-2.5 text-sm text-ink"><CheckCircle2 className="h-4 w-4 shrink-0 text-success" /> {section}</div>)}
-                  </div>
-                  <div className="mt-6 flex flex-wrap justify-end gap-2">
-                    <button type="button" onClick={() => window.print()} className="btn-secondary inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold"><Printer className="h-4 w-4" /> Print page</button>
-                    <button type="button" onClick={() => exportReport(selectedReport)} className="btn-primary inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold"><ArrowUpRight className="h-4 w-4" /> Download CSV</button>
-                  </div>
-                </>
-              )
-            })()}
-          </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-ink-soft">Lifecycle report unavailable right now. Click Refresh Ledger to retry.</p>
+            )}
+          </GlassCard>
         </div>
       )}
     </div>

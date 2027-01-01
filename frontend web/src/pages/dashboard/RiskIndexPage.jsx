@@ -6,6 +6,7 @@ import RiskGauge from '../../components/shared/RiskGauge.jsx'
 import MetricBar from '../../components/shared/MetricBar.jsx'
 import { PageLoader } from '../../components/shared/Loader.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useAppMode } from '../../context/AppModeContext.jsx'
 import { getRiskIndex } from '../../services/cropService.js'
 
 function DataValue({ label, value, unit = '' }) {
@@ -21,6 +22,7 @@ function DataValue({ label, value, unit = '' }) {
 
 export default function RiskIndexPage() {
   const { user } = useAuth()
+  const { appMode } = useAppMode()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -30,7 +32,7 @@ export default function RiskIndexPage() {
     let active = true
     setLoading(true)
     setError('')
-    getRiskIndex(user || {})
+    getRiskIndex(user || {}, { mode: appMode })
       .then((riskData) => { if (active) setData(riskData) })
       .catch((riskError) => {
         if (active) setError(riskError.response?.data?.detail || riskError.message || 'Could not calculate the Risk Index.')
@@ -54,6 +56,7 @@ export default function RiskIndexPage() {
     user?.phosphorus,
     user?.potassium,
     user?.totalBudget,
+    appMode,
     refreshKey,
   ])
 

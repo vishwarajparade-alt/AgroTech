@@ -1,7 +1,9 @@
+import logging
 import uvicorn
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from config import HOST, PORT, HF_TOKEN, GEMINI_API_KEY, CORS_ORIGINS
@@ -17,6 +19,12 @@ from routers.translation import router as translation_router
 from routers.farmer import router as farmer_router
 from routers.buyers import router as buyers_router
 from routers.voice import router as voice_router
+from routers.budget import router as budget_router
+from routers.harvest import router as harvest_router
+from routers.seasonal_planner import router as seasonal_router
+from routers.farm_knowledge import router as farm_knowledge_router
+from routers.financial_reports import router as financial_router
+from routers.proposals import router as proposals_router
 from services.otp_service import get_provider_capabilities
 
 app = FastAPI(
@@ -24,12 +32,51 @@ app = FastAPI(
     description="Smart Agricultural Decision Support & AI Diagnostic Engine",
     version="1.0.0"
 )
+_main_logger = logging.getLogger("agrotech.main")
+
+
+class _SanitizedServerErrorMiddleware:
+    """Pure ASGI inner error catcher so unhandled 500s still flow through CORSMiddleware."""
+
+    def __init__(self, app_inner) -> None:
+        self.app = app_inner
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def _guarded_send(message) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _guarded_send)
+        except Exception as exc:
+            _main_logger.error(
+                "Unhandled server error | method=%s path=%s exc=%s",
+                scope.get("method"),
+                scope.get("path"),
+                type(exc).__name__,
+            )
+            if not response_started:
+                response = JSONResponse(status_code=500, content={"detail": "Internal server error."})
+                await response(scope, receive, send)
 
 
 @app.on_event("startup")
 def _startup_initialize_database() -> None:
     if is_database_configured():
-        init_db_schema()
+        try:
+            init_db_schema()
+        except Exception as exc:
+            # Managed MySQL instances (e.g., Aiven prior to Alembic cutover) or temporarily
+            # offline DBs must not crash API startup for chat/Ollama routes.
+            print(f"[startup] Skipping automatic schema DDL creation ({type(exc).__name__}). Run alembic upgrade head separately.")
 
 # Enable CORS for Vite local dev, Vercel production domain, Vercel previews, and configured CORS_ORIGINS
 _DEFAULT_ALLOWED_ORIGINS = [
@@ -41,13 +88,14 @@ _DEFAULT_ALLOWED_ORIGINS = [
     "http://127.0.0.1:4173",
     *CORS_ORIGINS,
 ]
+app.add_middleware(_SanitizedServerErrorMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(dict.fromkeys(_DEFAULT_ALLOWED_ORIGINS)),
     allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Chat-Client-Id"],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # Serve locally downloaded crop and disease images
@@ -71,6 +119,12 @@ app.include_router(translation_router)
 app.include_router(farmer_router)
 app.include_router(buyers_router)
 app.include_router(voice_router)
+app.include_router(budget_router)
+app.include_router(seasonal_router)
+app.include_router(harvest_router)
+app.include_router(farm_knowledge_router)
+app.include_router(financial_router)
+app.include_router(proposals_router)
 
 @app.get("/")
 @app.get("/api/health")

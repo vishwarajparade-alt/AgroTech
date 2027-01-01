@@ -29,7 +29,7 @@ export default function LandingCTA() {
                   <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
                 </Link>
                 <Link
-                  to="/dashboard/chat"
+                  to="/ai-chat"
                   className="inline-flex items-center justify-center gap-2 rounded-xl border border-white/40 bg-white/10 px-7 py-3.5 text-sm font-semibold text-white backdrop-blur transition-all duration-200 hover:scale-[1.02] hover:bg-white/20 active:scale-[0.98]"
                 >
                   <MessageCircle className="h-4 w-4" />

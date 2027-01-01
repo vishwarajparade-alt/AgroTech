@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Eye,
   History,
+  Lock,
   MapPin,
   Plus,
   Search,
@@ -22,6 +23,7 @@ import SectionHeader from '../../components/shared/SectionHeader.jsx'
 import GlassCard from '../../components/shared/GlassCard.jsx'
 import { PageLoader } from '../../components/shared/Loader.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useAppMode } from '../../context/AppModeContext.jsx'
 import { useToast } from '../../components/shared/Toast.jsx'
 import { addFarmHistory, getFarmHistory } from '../../services/farmerService.js'
 
@@ -56,6 +58,7 @@ function getScoreMessage(score) {
 
 export default function FarmHistoryPage() {
   const { user } = useAuth()
+  const { isDailyUse, setAppMode } = useAppMode()
   const [history, setHistory] = useState([])
   const [loading, setLoading] = useState(true)
   const [historyError, setHistoryError] = useState('')
@@ -72,6 +75,11 @@ export default function FarmHistoryPage() {
   const { showToast } = useToast()
 
   useEffect(() => {
+    if (isDailyUse) {
+      setHistory([])
+      setLoading(false)
+      return
+    }
     let active = true
     setLoading(true)
     setHistoryError('')
@@ -92,7 +100,7 @@ export default function FarmHistoryPage() {
       })
 
     return () => { active = false }
-  }, [retryCount])
+  }, [isDailyUse, retryCount])
 
   const openAddForm = () => {
     setSaveError('')
@@ -158,6 +166,40 @@ export default function FarmHistoryPage() {
   const location = [user?.district, user?.state].filter(Boolean).join(', ') || 'Your farm'
 
   if (loading) return <PageLoader label="Gathering your farm history…" />
+
+  if (isDailyUse) {
+    return (
+      <div className="space-y-6">
+        <SectionHeader
+          eyebrow="My Farm · Private Season History"
+          title="Your season records"
+          description="Historical yield, profit, and season logs are restricted to My Farm mode."
+        />
+        <GlassCard className="p-6">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                <Lock className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-ink">Restricted in Daily Use Mode</h2>
+                <p className="mt-1 text-sm text-ink-soft">
+                  Daily Use mode never exposes your private past yields, revenue, or profit records. Switch to My Farm mode to inspect your farm history.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAppMode('my_farm')}
+              className="rounded-xl bg-gradient-to-r from-forest to-emerald px-4 py-2.5 text-xs font-bold text-white shadow-sm"
+            >
+              Switch to My Farm
+            </button>
+          </div>
+        </GlassCard>
+      </div>
+    )
+  }
 
   const addHistoryButton = (
     <button type="button" onClick={openAddForm} className="btn-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold">

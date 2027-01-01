@@ -6,10 +6,12 @@ import ProgressRing from '../../components/shared/ProgressRing.jsx'
 import MetricBar from '../../components/shared/MetricBar.jsx'
 import { PageLoader } from '../../components/shared/Loader.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
+import { useAppMode } from '../../context/AppModeContext.jsx'
 import { getCropSuccessScore } from '../../services/cropService.js'
 
 export default function CropSuccessPage() {
   const { user } = useAuth()
+  const { appMode } = useAppMode()
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -19,7 +21,7 @@ export default function CropSuccessPage() {
     let active = true
     setLoading(true)
     setError('')
-    getCropSuccessScore(user || {})
+    getCropSuccessScore(user || {}, { mode: appMode })
       .then((scoreData) => {
         if (!active) return
         setData(scoreData)
@@ -41,6 +43,7 @@ export default function CropSuccessPage() {
     user?.district,
     user?.state,
     user?.soilType,
+    appMode,
     refreshKey,
   ])
 

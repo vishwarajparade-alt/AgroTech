@@ -863,6 +863,30 @@ def retrieve_rag_context(
         sources.append(t["source"])
         context_blocks.append(f"[{t['title']} ({t['source']})]\n{t['summary']}")
 
+    approved_shared_total = 0
+    matched_shared_entries: List[Dict[str, Any]] = []
+    try:
+        from services.farm_knowledge_service import retrieve_approved_shared_knowledge
+        shared_res = retrieve_approved_shared_knowledge(
+            query,
+            crop_names=[c.get("name", "") for c in matched_crops if c.get("name")],
+            limit=3,
+        )
+        approved_shared_total = int(shared_res.get("approved_total") or 0)
+        matched_shared_entries = shared_res.get("entries") or []
+        if matched_shared_entries:
+            sources.append(f"Approved Community Knowledge RAG ({len(matched_shared_entries)})")
+            for sk in matched_shared_entries:
+                crop_tag = f" | Crop: {sk['crop_name']}" if sk.get("crop_name") else ""
+                context_blocks.append(
+                    "[APPROVED COMMUNITY KNOWLEDGE (RAG REFERENCE ONLY — NOT MODEL TRAINING)]\n"
+                    f"Title: {sk.get('title', '')}{crop_tag} | Category: {sk.get('category', '')} | Reviewed: {sk.get('reviewed_at', '')}\n"
+                    f"Verified Note: {sk.get('content', '')}"
+                )
+    except Exception:
+        approved_shared_total = 0
+        matched_shared_entries = []
+
     # Deduplicate sources preserving order
     sources = list(dict.fromkeys(sources)) or ["ICAR / Indian Agricultural Extension Knowledge Base"]
 
@@ -937,4 +961,7 @@ def retrieve_rag_context(
         "suggestions": suggest_followups(query, matched_crops, matched_topics, resolved_lang),
         "is_price_query": is_price_query,
         "is_disease_query": is_disease_query,
+        "approved_shared_knowledge_count": approved_shared_total,
+        "matched_shared_knowledge_count": len(matched_shared_entries),
+        "learning_architecture_note": "Retrieved via curated RAG only; base models are never fine-tuned on chat data.",
     }

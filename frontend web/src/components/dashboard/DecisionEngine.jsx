@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
   Database,
@@ -14,10 +16,14 @@ import {
   Wheat,
   Clock3,
   Sparkles,
+  ArrowRight,
+  Layers,
 } from 'lucide-react'
 
 import SectionHeader from '../shared/SectionHeader.jsx'
 import GlassCard from '../shared/GlassCard.jsx'
+import { useAuth } from '../../context/AuthContext.jsx'
+import { getCropRecommendationHistory, getFarmDashboardSummary } from '../../services/farmerService.js'
 
 const inputs = [
   { icon: Database, label: 'Farm Data' },
@@ -120,6 +126,26 @@ function Lines({ from, to, color }) {
 }
 
 export default function DecisionEngine() {
+  const navigate = useNavigate()
+  const { user } = useAuth()
+  const [farmSummary, setFarmSummary] = useState(null)
+  const [latestPlan, setLatestPlan] = useState(null)
+
+  useEffect(() => {
+    let active = true
+    const hasToken = Boolean(typeof window !== 'undefined' && localStorage.getItem('agrotech_token'))
+    if (!user && !hasToken) return undefined
+    Promise.all([
+      getFarmDashboardSummary().catch(() => null),
+      getCropRecommendationHistory().catch(() => []),
+    ]).then(([summary, history]) => {
+      if (!active) return
+      if (summary) setFarmSummary(summary)
+      if (Array.isArray(history) && history.length) setLatestPlan(history[0])
+    })
+    return () => { active = false }
+  }, [user])
+
   return (
     <>
       <SectionHeader
@@ -277,6 +303,84 @@ export default function DecisionEngine() {
           </div>
         </GlassCard>
       </div>
+
+      {/* Connected Farm Signals & Decision Actions */}
+      <GlassCard className="mt-6 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--app-border)] pb-4">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald/10 text-agri">
+              <Layers className="h-5 w-5" />
+            </span>
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-agri">Connected Farm State</p>
+              <h3 className="font-display text-base font-bold text-ink">
+                {farmSummary
+                  ? `${farmSummary.farmerName || 'Farmer'}'s Active Decision Signals`
+                  : 'Sign in or launch Smart Crop Recommendation'}
+              </h3>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('/crop-recommendation')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald to-forest px-4 py-2 text-xs font-semibold text-white shadow-glow"
+            >
+              Run Smart Crop Recommendation <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/crop-intelligence?tab=compare')}
+              className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-4 py-2 text-xs font-semibold text-ink hover:border-emerald/40 hover:text-agri"
+            >
+              Compare Crops
+            </button>
+          </div>
+        </div>
+
+        {farmSummary ? (
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Available Land</p>
+              <p className="mt-1 font-display text-sm font-bold text-ink">
+                {farmSummary.remainingAcres != null ? `${farmSummary.remainingAcres} ac free` : 'Set acreage'}
+              </p>
+              <p className="mt-0.5 text-ink-soft">
+                Total: {farmSummary.totalAcres ?? '—'} ac · Plots: {farmSummary.plotCount ?? 0}
+              </p>
+            </div>
+            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Soil &amp; Water</p>
+              <p className="mt-1 font-display text-sm font-bold text-ink">
+                {farmSummary.soilAndWater?.soilType || 'Soil unset'}
+              </p>
+              <p className="mt-0.5 text-ink-soft">
+                {farmSummary.soilAndWater?.irrigationFacilities || farmSummary.soilAndWater?.waterAvailability || 'Water unset'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Location &amp; Season</p>
+              <p className="mt-1 font-display text-sm font-bold text-ink">
+                {farmSummary.location?.district || 'District unset'}, {farmSummary.location?.state || ''}
+              </p>
+              <p className="mt-0.5 text-ink-soft">{farmSummary.season || 'Season unset'}</p>
+            </div>
+            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Latest Confirmed Plan</p>
+              <p className="mt-1 font-display text-sm font-bold text-ink truncate">
+                {latestPlan?.final_plan?.map((i) => i.crop_name).join(', ') || 'No saved plan yet'}
+              </p>
+              <p className="mt-0.5 text-ink-soft">
+                {latestPlan ? `${latestPlan.financial_summary?.allocated_acres ?? '—'} acres planned` : 'Create one in Crop Recommendation'}
+              </p>
+            </div>
+          </div>
+        ) : (
+          <p className="mt-4 text-xs text-ink-soft">
+            Once signed in, your saved plots, remaining acreage, soil, irrigation facilities, and confirmed crop plans feed directly into the recommendation engine.
+          </p>
+        )}
+      </GlassCard>
     </>
   )
 }

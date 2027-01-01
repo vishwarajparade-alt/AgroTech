@@ -37,6 +37,62 @@ export async function getCropBudgetReference({ crop, farmArea, state }) {
   return response.data
 }
 
+export async function getBudgetCategories() {
+  const response = await apiClient.get('/api/budget/categories', { timeout: 10000 })
+  return response.data
+}
+
+export async function calculateBudgetPlan(payload, mode) {
+  const response = await apiClient.post('/api/budget/calculate', { ...payload, ...(mode ? { mode } : {}) }, {
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+    timeout: 15000,
+  })
+  return response.data
+}
+
+export async function getBudgetHistory(mode) {
+  const response = await apiClient.get('/api/budget/history', {
+    params: mode ? { mode } : undefined,
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+    timeout: 15000,
+  })
+  return response.data
+}
+
+export async function getBudgetDashboard(mode) {
+  const response = await apiClient.get('/api/budget/dashboard', {
+    params: mode ? { mode } : undefined,
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+    timeout: 15000,
+  })
+  return response.data
+}
+
+export async function saveConfirmedBudgetPlan(payload, mode) {
+  const response = await apiClient.post('/api/budget/save', { ...payload, ...(mode ? { mode } : {}) }, {
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+    timeout: 15000,
+  })
+  return response.data
+}
+
+export async function addActualExpenseRecord(payload, mode) {
+  const response = await apiClient.put('/api/budget/actual-expenses', { ...payload, ...(mode ? { mode } : {}) }, {
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+    timeout: 15000,
+  })
+  return response.data
+}
+
+export async function compareBudgetRevisions(revisionA, revisionB, mode) {
+  const response = await apiClient.get('/api/budget/compare-revisions', {
+    params: { revision_a: revisionA, revision_b: revisionB, ...(mode ? { mode } : {}) },
+    headers: mode ? { 'X-App-Mode': mode } : undefined,
+    timeout: 15000,
+  })
+  return response.data
+}
+
 export function estimateBudget(inputs = {}) {
   const categories = [
     ['Seeds', inputs.seedCost],

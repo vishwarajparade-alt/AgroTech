@@ -1,901 +1,1548 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
-  LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
-  BarChart, Bar, AreaChart, Area, Cell, ReferenceLine, Legend,
-  RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
+  AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from 'recharts'
 import {
-  TrendingUp, TrendingDown, BarChart3, MapPin, Clock3, ShieldCheck,
-  AlertTriangle, ArrowUpRight, ArrowDownRight, RefreshCw, Search,
-  ChevronDown, Check, DollarSign, Scale, Store, Truck, Package,
-  Sparkles, Eye, Info, Wheat, CircleDot, ArrowRight, Activity,
-  IndianRupee, Landmark, Users, Boxes, Target,
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  BookmarkPlus,
+  Calculator,
+  CheckCircle2,
+  ExternalLink,
+  Info,
+  MapPin,
+  RefreshCw,
+  Scale,
+  Search,
+  Sparkles,
+  Store,
+  Trash2,
+  TrendingUp,
+  Wheat,
 } from 'lucide-react'
 import SectionHeader from '../../components/shared/SectionHeader.jsx'
 import GlassCard from '../../components/shared/GlassCard.jsx'
 import StatsCard from '../../components/shared/StatsCard.jsx'
 import { PageLoader } from '../../components/shared/Loader.jsx'
+import MandiMapPanel from '../../components/dashboard/MandiMapPanel.jsx'
 import { useAuth } from '../../context/AuthContext.jsx'
-import { useLanguage } from '../../context/LanguageContext.jsx'
-import { t } from '../../data/translations.js'
-import { getCropNames, getFarmerCropGuide } from '../../services/knowledgeService.js'
-import { getFullMarketAnalysis, getCropPriceComparison } from '../../services/marketService.js'
-import { CROP_MARKET_BENCHMARKS } from '../../services/harvestService.js'
-import { API_BASE_URL } from '../../services/api.js'
+import { APP_MODES, useAppMode } from '../../context/AppModeContext.jsx'
+import { getHarvestRecords } from '../../services/harvestService.js'
+import {
+  compareMandisApi,
+  convertPriceClient,
+  deleteMarketWatchlistItem,
+  fetchFarmerMarketOverview,
+  fetchMandiRouteApi,
+  fetchMarketCrops,
+  fetchMarketPrices,
+  fetchMarketTrends,
+  fetchNearbyMandis,
+  fetchSellingDecisionApi,
+  getMarketWatchlist,
+  saveMarketWatchlistItem,
+} from '../../services/marketService.js'
 
-function resolveImg(src) {
-  if (!src) return null
-  if (src.startsWith('/static/')) return `${API_BASE_URL}${src}?v=20261012`
-  if (src.startsWith('http')) return src
-  return src
+const UNIT_OPTIONS = [
+  { id: 'quintal', label: '₹ / Quintal (100 kg)' },
+  { id: 'kg', label: '₹ / kg' },
+  { id: 'tonne', label: '₹ / Tonne (1,000 kg)' },
+]
+
+function formatINR(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  return `₹${Number(value).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 }
 
-const fmt = (n) => Number(n).toLocaleString('en-IN')
-const fmtINR = (n) => `₹${fmt(n)}`
-const fmtQtlPrice = (n) => `${fmtINR(n)}/qtl · ₹${(Number(n || 0) / 100).toFixed(2)}/kg`
-
-/* ── Action-badge colours ── */
-const ACTION_STYLES = {
-  HOLD: { bg: 'bg-amber-50', border: 'border-amber-200', text: 'text-amber-700', label: '⏳ HOLD — Wait for Better Price' },
-  HOLD_SHORT: { bg: 'bg-yellow-50', border: 'border-yellow-200', text: 'text-yellow-700', label: '⏱ HOLD SHORT — Monitor 2–3 Days' },
-  SELL: { bg: 'bg-emerald-50', border: 'border-emerald-200', text: 'text-emerald-700', label: '✅ SELL NOW — Market Favourable' },
-  SELL_GOVT: { bg: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-700', label: '🏛 SELL AT GOVT CENTER — MSP Guaranteed' },
-}
-
-/* ── Crop Switcher Modal ── */
-function CropSwitcher({ crops, activeCropId, onSelect, isOpen, onClose }) {
-  const [search, setSearch] = useState('')
-  const filtered = useMemo(
-    () =>
-      crops.filter(
-        (c) =>
-          c.name.toLowerCase().includes(search.toLowerCase()) ||
-          c.id.toLowerCase().includes(search.toLowerCase()) ||
-          (c.local_names || '').toLowerCase().includes(search.toLowerCase())
-      ),
-    [crops, search]
-  )
-  const categories = useMemo(() => {
-    const map = {}
-    filtered.forEach((c) => {
-      const cat = c.category || 'Other'
-      if (!map[cat]) map[cat] = []
-      map[cat].push(c)
-    })
-    return Object.entries(map).sort(([a], [b]) => a.localeCompare(b))
-  }, [filtered])
-
-  if (!isOpen) return null
+function FreshnessBadge({ freshness }) {
+  if (!freshness) return null
+  const status = freshness.status
+  const cls =
+    status === 'current' || status === 'recent'
+      ? 'bg-emerald/10 text-agri border-emerald/25'
+      : status === 'aged'
+        ? 'bg-amber-50 text-amber-800 border-amber-200'
+        : 'bg-slate-100 text-slate-700 border-slate-200'
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm" onClick={onClose}>
-      <div className="mx-4 w-full max-w-lg rounded-2xl bg-white shadow-2xl" onClick={(e) => e.stopPropagation()}>
-        <div className="border-b border-[var(--app-border)] p-4">
-          <p className="text-sm font-bold text-ink">Switch Crop for Market Analysis</p>
-          <div className="mt-3 flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-2">
-            <Search className="h-4 w-4 text-ink-soft" />
-            <input
-              autoFocus
-              className="flex-1 bg-transparent text-sm text-ink placeholder:text-ink-soft/60 focus:outline-none"
-              placeholder="Search crops…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-        </div>
-        <div className="max-h-[360px] overflow-y-auto p-4">
-          {categories.map(([cat, items]) => (
-            <div key={cat} className="mb-4">
-              <p className="mb-2 text-[10px] font-bold uppercase tracking-widest text-ink-soft">{cat}</p>
-              <div className="grid grid-cols-2 gap-2">
-                {items.map((c) => {
-                  const active = c.id === activeCropId
-                  return (
-                    <button
-                      key={c.id}
-                      onClick={() => { onSelect(c); onClose() }}
-                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-all ${
-                        active ? 'border-agri bg-emerald/8 font-bold text-agri' : 'border-[var(--app-border)] hover:border-agri/40 hover:bg-[var(--app-bg)]'
-                      }`}
-                    >
-                      {c.image && (
-                        <img
-                          src={resolveImg(c.image)}
-                          className="h-7 w-7 rounded-lg object-cover"
-                          alt=""
-                          onError={(e) => { e.target.style.display = 'none' }}
-                        />
-                      )}
-                      <span className="truncate">{c.name}</span>
-                      {active && <Check className="ml-auto h-3.5 w-3.5 text-agri" />}
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          ))}
-          {categories.length === 0 && <p className="py-8 text-center text-sm text-ink-soft">No crops found</p>}
-        </div>
-      </div>
-    </div>
+    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${cls}`}>
+      {freshness.label || 'Date unknown'}
+    </span>
   )
 }
 
-/* ══════════════════════════════════════════════════════════════════
-   MAIN PAGE COMPONENT
-   ══════════════════════════════════════════════════════════════════ */
 export default function MarketAnalysisPage() {
   const { user } = useAuth()
-  const { lang } = useLanguage()
+  const { appMode, isDailyUse, setAppMode } = useAppMode()
+  const navigate = useNavigate()
 
-  // ── State ──
-  const [allCrops, setAllCrops] = useState([])
-  const [selectedCrop, setSelectedCrop] = useState(null) // {id, name, image, category}
-  const [marketData, setMarketData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [switcherOpen, setSwitcherOpen] = useState(false)
-  const [activeTab, setActiveTab] = useState('overview') // overview | mandis | forecast | compare
+  const [crops, setCrops] = useState([])
+  const [selectedCommodity, setSelectedCommodity] = useState('')
+  const [cropSearch, setCropSearch] = useState('')
+  const [displayUnit, setDisplayUnit] = useState('quintal')
+  const [selectedVariety, setSelectedVariety] = useState('')
+  const [selectedMarket, setSelectedMarket] = useState('')
+  const [mandiSort, setMandiSort] = useState('distance')
+  const [selectedMandiKey, setSelectedMandiKey] = useState('')
+  const [routeResult, setRouteResult] = useState(null)
+  const [routeLoading, setRouteLoading] = useState(false)
 
-  // ── Load crop catalog on mount ──
+  // Confirmed non-precise location state (never GPS coordinates)
+  const [stateFilter, setStateFilter] = useState(user?.state || '')
+  const [districtFilter, setDistrictFilter] = useState(user?.district || '')
+  const initialPerm = user?.locationPermissionStatus || user?.locationPermission
+  const [locationConfirmed, setLocationConfirmed] = useState(
+    initialPerm && !['denied', 'unavailable'].includes(String(initialPerm).toLowerCase()) ? true : null
+  )
+
+  const [initialLoading, setInitialLoading] = useState(true)
+  const [priceLoading, setPriceLoading] = useState(false)
+  const [priceData, setPriceData] = useState(null)
+  const [mandiData, setMandiData] = useState(null)
+  const [trendData, setTrendData] = useState(null)
+  const [farmOverview, setFarmOverview] = useState(null)
+  const [timingDecision, setTimingDecision] = useState(null)
+  const [loadError, setLoadError] = useState('')
+
+  // Harvest records (Session 8 integration, read-only, My Farm only)
+  const [harvestRecords, setHarvestRecords] = useState([])
+  const [selectedHarvestId, setSelectedHarvestId] = useState('')
+
+  // Mandi Comparison & Expense Inputs (farmer-entered only)
+  const [manualQuantity, setManualQuantity] = useState('')
+  const [quantityUnit, setQuantityUnit] = useState('quintal')
+  const [transportCost, setTransportCost] = useState('')
+  const [commissionPct, setCommissionPct] = useState('')
+  const [marketFeePct, setMarketFeePct] = useState('')
+  const [otherExpenses, setOtherExpenses] = useState('')
+  const [perMandiTransport, setPerMandiTransport] = useState({})
+  const [comparing, setComparing] = useState(false)
+  const [compareResult, setCompareResult] = useState(null)
+  const [compareError, setCompareError] = useState('')
+
+  // Watchlist state
+  const [watchlist, setWatchlist] = useState([])
+  const [watchlistNote, setWatchlistNote] = useState('')
+  const [watchlistLoading, setWatchlistLoading] = useState(false)
+  const [watchTargetPrice, setWatchTargetPrice] = useState('')
+  const [watchMarketFilter, setWatchMarketFilter] = useState('')
+  const [watchNotesInput, setWatchNotesInput] = useState('')
+  const [watchMsg, setWatchMsg] = useState('')
+
+  // Active tab/section helper for smooth mobile + desktop view
+  const [activeTab, setActiveTab] = useState('prices')
+
+  // Bootstrap crops, harvest records, multi-crop overview, and watchlist cleanly
   useEffect(() => {
-    getCropNames()
-      .then((items) => {
-        setAllCrops(items)
-        return items
-      })
-      .then(async (items) => {
-        // Resolve farmer's crop
-        const cropId = user?.currentCropId
-        const cropName = user?.currentCrop
-        let match = null
-        if (cropId) match = items.find((c) => c.id === cropId)
-        if (!match && cropName) {
-          const norm = cropName.toLowerCase().replace(/[^a-z]/g, '')
-          match = items.find(
-            (c) =>
-              c.name.toLowerCase().replace(/[^a-z]/g, '') === norm ||
-              c.id.toLowerCase().replace(/[^a-z]/g, '') === norm
-          )
+    let active = true
+    async function bootstrap() {
+      setInitialLoading(true)
+      const allowPrivate = Boolean(user && !isDailyUse)
+      if (!allowPrivate) {
+        setHarvestRecords([])
+        setWatchlist([])
+        setFarmOverview(null)
+        setSelectedHarvestId('')
+      }
+      try {
+        const [cropsRes, harvestRes, watchRes, overviewRes] = await Promise.allSettled([
+          fetchMarketCrops(appMode),
+          allowPrivate ? getHarvestRecords({ mode: appMode }) : Promise.resolve({ records: [] }),
+          allowPrivate ? getMarketWatchlist(false, appMode) : Promise.resolve({ watchlist: [], alert_delivery_note: '' }),
+          allowPrivate
+            ? fetchFarmerMarketOverview({ state: stateFilter || null, district: districtFilter || null, unit: displayUnit, mode: appMode })
+            : Promise.resolve(null),
+        ])
+        if (!active) return
+
+        const cropList = cropsRes.status === 'fulfilled' ? (cropsRes.value?.crops || []) : []
+        setCrops(cropList)
+        const preferred =
+          (allowPrivate && cropList.find((c) => c.has_harvest_record)) ||
+          (allowPrivate && cropList.find((c) => c.on_farmer_farm)) ||
+          cropList.find((c) => c.name?.toLowerCase().includes('soybean')) ||
+          cropList[0]
+        if (preferred?.name) {
+          setSelectedCommodity(preferred.name)
+        } else if (allowPrivate && user?.currentCrop) {
+          setSelectedCommodity(user.currentCrop)
+        } else {
+          setSelectedCommodity('Soybean')
         }
-        if (!match) match = items.find((c) => c.id === 'soybean') || items[0]
-        setSelectedCrop(match)
-      })
-      .catch(console.error)
-  }, [user?.currentCropId, user?.currentCrop])
 
-  // ── Fetch market data when crop changes ──
+        if (allowPrivate && harvestRes.status === 'fulfilled') {
+          setHarvestRecords(harvestRes.value?.records || [])
+        }
+        if (allowPrivate && watchRes.status === 'fulfilled') {
+          setWatchlist(watchRes.value?.watchlist || [])
+          setWatchlistNote(watchRes.value?.alert_delivery_note || '')
+        }
+        if (allowPrivate && overviewRes.status === 'fulfilled' && overviewRes.value) {
+          setFarmOverview(overviewRes.value)
+        }
+      } finally {
+        if (active) setInitialLoading(false)
+      }
+    }
+    bootstrap()
+    return () => { active = false }
+  }, [user, isDailyUse, appMode])
+
+  const loadMarketIntelligence = useCallback(async (commodityName) => {
+    if (!commodityName) return
+    setPriceLoading(true)
+    setLoadError('')
+    setCompareResult(null)
+    try {
+      const [pricesRes, mandisRes, trendsRes, decisionRes] = await Promise.all([
+        fetchMarketPrices({
+          commodity: commodityName,
+          variety: selectedVariety || null,
+          state: stateFilter || null,
+          district: districtFilter || null,
+          market: selectedMarket || null,
+          unit: displayUnit,
+        }),
+        fetchNearbyMandis({
+          commodity: commodityName,
+          state: stateFilter || null,
+          district: districtFilter || null,
+          locationConfirmed: isDailyUse ? false : locationConfirmed,
+          unit: displayUnit,
+          includeDistance: !isDailyUse,
+          sortBy: mandiSort,
+          mode: appMode,
+        }),
+        fetchMarketTrends({
+          commodity: commodityName,
+          state: stateFilter || null,
+          district: districtFilter || null,
+          market: selectedMarket || null,
+        }),
+        fetchSellingDecisionApi({
+          commodity: commodityName,
+          state: stateFilter || null,
+          district: districtFilter || null,
+          market: selectedMarket || null,
+          harvestRecordId: !isDailyUse ? (selectedHarvestId || null) : null,
+          transportCost: transportCost !== '' ? Number(transportCost) : null,
+          mode: appMode,
+        }).catch(() => null),
+      ])
+      setPriceData(pricesRes)
+      setMandiData(mandisRes)
+      setTrendData(trendsRes)
+      setTimingDecision(decisionRes)
+    } catch (err) {
+      setLoadError(err?.response?.data?.detail || err?.message || 'Unable to load market intelligence right now.')
+    } finally {
+      setPriceLoading(false)
+    }
+  }, [appMode, displayUnit, districtFilter, isDailyUse, locationConfirmed, mandiSort, selectedHarvestId, selectedMarket, selectedVariety, stateFilter, transportCost])
+
   useEffect(() => {
-    if (!selectedCrop) return
-    setLoading(true)
-    getFullMarketAnalysis(selectedCrop.id)
-      .then(setMarketData)
-      .catch(console.error)
-      .finally(() => setLoading(false))
-  }, [selectedCrop?.id])
+    if (selectedCommodity && !initialLoading) {
+      loadMarketIntelligence(selectedCommodity)
+    }
+  }, [selectedCommodity, initialLoading, loadMarketIntelligence])
 
-  const handleCropSwitch = (crop) => {
-    setSelectedCrop(crop)
-    setActiveTab('overview')
-  }
-
-  const handleRefresh = () => {
-    if (!selectedCrop) return
-    setLoading(true)
-    getFullMarketAnalysis(selectedCrop.id)
-      .then(setMarketData)
-      .catch(console.error)
-      .finally(() => setLoading(false))
-  }
-
-  // ── Loading states ──
-  if (!selectedCrop) return <PageLoader label={lang === 'mr' ? 'पिकांची माहिती लोड होत आहे…' : lang === 'hi' ? 'फसल सूची लोड हो रही है…' : 'Loading crop catalog…'} />
-  if (loading && !marketData) return <PageLoader label={lang === 'mr' ? `${selectedCrop.name} चे बाजार भाव मिळवत आहे…` : lang === 'hi' ? `${selectedCrop.name} के मंडी भाव प्राप्त किए जा रहे हैं…` : `Fetching market intelligence for ${selectedCrop.name}…`} />
-
-  const d = marketData
-  if (!d) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
-        <AlertTriangle className="mb-4 h-10 w-10 text-amber-500" />
-        <p className="text-lg font-bold text-ink">{lang === 'mr' ? 'बाजार माहिती उपलब्ध नाही' : lang === 'hi' ? 'मंडी आंकड़े उपलब्ध नहीं हैं' : 'No market data available'}</p>
-        <p className="mt-1 text-sm text-ink-soft">{selectedCrop.name} साठी बाजार माहिती लवकरच उपलब्ध होईल.</p>
-      </div>
+  const filteredCrops = useMemo(() => {
+    const q = cropSearch.trim().toLowerCase()
+    if (!q) return crops
+    return crops.filter(
+      (c) =>
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.local_names || '').toLowerCase().includes(q) ||
+        (c.category || '').toLowerCase().includes(q)
     )
+  }, [crops, cropSearch])
+
+  const records = useMemo(() => priceData?.records || [], [priceData])
+  const mandisList = useMemo(() => mandiData?.mandis || [], [mandiData])
+  const availableMarkets = useMemo(() => {
+    const names = new Set()
+    for (const r of records) {
+      if (r.market) names.add(r.market)
+    }
+    for (const m of mandisList) {
+      if (m.market) names.add(m.market)
+    }
+    if (selectedMarket) names.add(selectedMarket)
+    return Array.from(names).sort()
+  }, [records, mandisList, selectedMarket])
+
+  const selectedHarvestRecord = useMemo(
+    () => harvestRecords.find((r) => String(r.id) === String(selectedHarvestId)) || null,
+    [harvestRecords, selectedHarvestId]
+  )
+
+  const highestQuotedModal = useMemo(() => {
+    if (!records.length) return null
+    let best = null
+    for (const r of records) {
+      const p = r.display_modal_price ?? r.modal_price
+      if (p != null && (!best || p > (best.display_modal_price ?? best.modal_price))) {
+        best = r
+      }
+    }
+    return best
+  }, [records])
+
+  const latestArrivalDate = useMemo(() => {
+    const dates = records.map((r) => r.arrival_date).filter(Boolean).sort().reverse()
+    return dates[0] || null
+  }, [records])
+
+  const handleSelectHarvestRecord = (recId) => {
+    setSelectedHarvestId(recId)
+    const found = harvestRecords.find((r) => String(r.id) === String(recId))
+    if (found) {
+      if (found.crop_name) {
+        setSelectedCommodity(found.crop_name)
+        setSelectedVariety('')
+      }
+      setManualQuantity(String(found.actual_quantity ?? ''))
+      const unitLower = String(found.quantity_unit || 'quintal').toLowerCase()
+      setQuantityUnit(unitLower.startsWith('tonne') ? 'tonne' : unitLower.startsWith('kg') ? 'kg' : 'quintal')
+    }
   }
 
-  const actionStyle = ACTION_STYLES[d.recommendation?.action] || ACTION_STYLES.HOLD
-  const trendColor = d.monthlyChange >= 0 ? 'text-emerald-600' : 'text-red-500'
-  const trendIcon = d.monthlyChange >= 0 ? <TrendingUp className="h-4 w-4" /> : <TrendingDown className="h-4 w-4" />
+  const handleCompareMandis = async (e) => {
+    e.preventDefault()
+    setCompareError('')
+    if (!records.length) {
+      setCompareError('No verified mandi prices are currently loaded to compare.')
+      return
+    }
+    setComparing(true)
+    try {
+      const shared = {}
+      if (transportCost !== '') shared.transport_cost = Number(transportCost)
+      if (commissionPct !== '') shared.commission_pct = Number(commissionPct)
+      if (marketFeePct !== '') shared.market_fee_pct = Number(marketFeePct)
+      if (otherExpenses !== '') shared.other_selling_expenses = Number(otherExpenses)
 
-  const TABS = [
-    { key: 'overview', label: lang === 'mr' ? 'विहंगावलोकन' : lang === 'hi' ? 'अवलोकन' : 'Overview', icon: BarChart3 },
-    { key: 'mandis', label: t('market.nearbyMandis', lang), icon: MapPin },
-    { key: 'forecast', label: lang === 'mr' ? 'किंमत अंदाज' : lang === 'hi' ? 'मूल्य पूर्वानुमान' : 'Price Forecast', icon: TrendingUp },
-    { key: 'compare', label: lang === 'mr' ? 'पीक तुलना' : lang === 'hi' ? 'फसल तुलना' : 'Crop Comparison', icon: Scale },
-  ]
+      const expensesByMarket = {}
+      for (const [mName, val] of Object.entries(perMandiTransport)) {
+        if (val !== '' && Number.isFinite(Number(val))) {
+          expensesByMarket[mName] = { transport_cost: Number(val) }
+        }
+      }
 
-  const localizedPageDesc = lang === 'mr'
-    ? 'थेट बाजार समिती भाव, कल विश्लेषण, किंमत अंदाज आणि एआय विक्री सल्ला.'
-    : lang === 'hi'
-    ? 'लाइव मंडी भाव, रुझान विश्लेषण, मूल्य पूर्वानुमान और एआई बिक्री सलाह।'
-    : 'Live mandi prices, trend analysis, forecasting, and AI selling recommendations.'
+      const payload = {
+        commodity: selectedCommodity,
+        variety: selectedVariety || null,
+        state: stateFilter || null,
+        district: districtFilter || null,
+        display_unit: displayUnit,
+        harvest_record_id: !isDailyUse ? (selectedHarvestId || null) : null,
+        quantity: (!selectedHarvestId || isDailyUse) && manualQuantity !== '' ? Number(manualQuantity) : null,
+        quantity_unit: (!selectedHarvestId || isDailyUse) && manualQuantity !== '' ? quantityUnit : null,
+        shared_expenses: Object.keys(shared).length ? shared : null,
+        expenses_by_market: Object.keys(expensesByMarket).length ? expensesByMarket : null,
+        mandis: records.slice(0, 15),
+      }
+      const res = await compareMandisApi(payload, appMode)
+      setCompareResult(res)
+    } catch (err) {
+      setCompareError(err?.response?.data?.detail || err?.message || 'Could not compute mandi comparison.')
+    } finally {
+      setComparing(false)
+    }
+  }
+
+  const handleSelectMandi = (key, mandiObj) => {
+    setSelectedMandiKey(key)
+    if (!routeResult || String(routeResult.market || '').toLowerCase() !== String(mandiObj?.market || '').toLowerCase()) {
+      setRouteResult(null)
+    }
+  }
+
+  const handleCalculateRoute = async (mandiObj) => {
+    if (!mandiObj || routeLoading) return
+    setRouteLoading(true)
+    try {
+      const res = await fetchMandiRouteApi(
+        {
+          market: mandiObj.market,
+          commodity: selectedCommodity,
+          state: mandiObj.state || stateFilter || null,
+          district: mandiObj.district || districtFilter || null,
+          mandi_latitude: mandiObj.mandi_location?.latitude ?? null,
+          mandi_longitude: mandiObj.mandi_location?.longitude ?? null,
+        },
+        appMode
+      )
+      setRouteResult(res)
+    } catch (err) {
+      setRouteResult({
+        market: mandiObj.market,
+        route_available: false,
+        status: 'routing_unavailable',
+        message: err?.response?.data?.detail || err?.message || 'Unable to calculate driving route right now.',
+      })
+    } finally {
+      setRouteLoading(false)
+    }
+  }
+
+  const handleAddToWatchlist = async (e) => {
+    if (e) e.preventDefault()
+    if (!user || isDailyUse) {
+      setWatchMsg(isDailyUse ? 'Watchlists are private to My Farm mode.' : 'Please log in to save items to your personal watchlist.')
+      return
+    }
+    setWatchlistLoading(true)
+    setWatchMsg('')
+    try {
+      const res = await saveMarketWatchlistItem({
+        commodity: selectedCommodity,
+        variety: selectedVariety || '',
+        state: stateFilter || null,
+        district: districtFilter || null,
+        market: watchMarketFilter || selectedMarket || null,
+        target_price: watchTargetPrice !== '' ? Number(watchTargetPrice) : null,
+        unit: displayUnit,
+        notes: watchNotesInput || '',
+      }, appMode)
+      setWatchlist(res.watchlist || [])
+      setWatchTargetPrice('')
+      setWatchNotesInput('')
+      setWatchMsg(`Saved ${selectedCommodity} to your Market Watchlist.`)
+    } catch (err) {
+      setWatchMsg(err?.response?.data?.detail || 'Could not save watchlist item.')
+    } finally {
+      setWatchlistLoading(false)
+    }
+  }
+
+  const handleRefreshWatchlist = async () => {
+    if (!user || isDailyUse) return
+    setWatchlistLoading(true)
+    setWatchMsg('')
+    try {
+      const res = await getMarketWatchlist(true, appMode)
+      setWatchlist(res.watchlist || [])
+      setWatchlistNote(res.alert_delivery_note || '')
+      setWatchMsg('Checked watchlist items against latest live AGMARKNET quotes.')
+    } catch (err) {
+      setWatchMsg(err?.response?.data?.detail || 'Could not refresh watchlist prices.')
+    } finally {
+      setWatchlistLoading(false)
+    }
+  }
+
+  const handleDeleteWatchlist = async (itemId) => {
+    setWatchlistLoading(true)
+    setWatchMsg('')
+    try {
+      const res = await deleteMarketWatchlistItem(itemId, appMode)
+      setWatchlist(res.watchlist || [])
+    } catch (err) {
+      setWatchMsg(err?.response?.data?.detail || 'Could not delete watchlist item.')
+    } finally {
+      setWatchlistLoading(false)
+    }
+  }
+
+  if (initialLoading) return <PageLoader label="Loading Market Intelligence workspace…" />
+
+  const sourceUnavailable = priceData && (!priceData.configured || ['timeout', 'source_unavailable'].includes(priceData.status))
+  const unitSuffix = displayUnit === 'kg' ? '/kg' : displayUnit === 'tonne' ? '/tonne' : '/qtl'
 
   return (
-    <div>
-      {/* ── Header with crop banner ── */}
-      <SectionHeader
-        eyebrow={t('market.marketPriceAnalysis', lang)}
-        title={`${selectedCrop.name} — ${t('market.priceIntelligence', lang)}`}
-        description={localizedPageDesc}
-        action={
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleRefresh}
-              className="flex items-center gap-1.5 rounded-xl border border-[var(--app-border)] bg-white px-3 py-2 text-xs font-medium text-ink-soft transition hover:border-agri hover:text-agri"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              {t('common.refresh', lang)}
-            </button>
+    <div className="space-y-6 pb-16">
+      {/* Header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <SectionHeader
+          eyebrow="Session 10 · Interactive Mandi Map & Route Intelligence"
+          title="Market Intelligence &amp; Mandi Comparison"
+          description="Verify live mandi quotes in ₹/quintal and ₹/kg, plot verified APMCs on an interactive map, inspect real road routes via OSRM, and compare selling expenses against Session 8 harvests."
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/market-timing')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2 text-xs font-semibold text-ink hover:border-emerald/40 hover:text-agri"
+          >
+            <TrendingUp className="h-3.5 w-3.5" /> Timing Reference
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/best-buyer')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3.5 py-2 text-xs font-semibold text-ink hover:border-emerald/40 hover:text-agri"
+          >
+            <Store className="h-3.5 w-3.5" /> Official Channels
+          </button>
+        </div>
+      </div>
 
-            <button
-              onClick={() => setSwitcherOpen(true)}
-              className="flex items-center gap-1.5 rounded-xl border border-agri/30 bg-emerald/8 px-3 py-2 text-xs font-bold text-agri transition hover:bg-emerald/15"
+      {/* Section A: Controls + Location & Source Provenance */}
+      <GlassCard className="p-5">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="lg:col-span-4">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+              Crop / Commodity
+            </label>
+            <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2">
+              <Search className="h-4 w-4 text-ink-soft" />
+              <input
+                type="text"
+                value={cropSearch}
+                onChange={(e) => setCropSearch(e.target.value)}
+                placeholder="Filter catalog crops…"
+                className="w-full bg-transparent text-xs text-ink focus:outline-none"
+              />
+            </div>
+            <select
+              value={selectedCommodity}
+              onChange={(e) => {
+                setSelectedCommodity(e.target.value)
+                setSelectedVariety('')
+                setSelectedMarket('')
+              }}
+              className="mt-2 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-sm font-semibold text-ink focus:outline-none"
             >
-              {selectedCrop.image && (
-                <img
-                  src={resolveImg(selectedCrop.image)}
-                  className="h-5 w-5 rounded-md object-cover"
-                  alt=""
-                  onError={(e) => { e.target.style.display = 'none' }}
-                />
+              {!filteredCrops.some((c) => c.name === selectedCommodity) && selectedCommodity && (
+                <option value={selectedCommodity}>{selectedCommodity}</option>
               )}
-              {selectedCrop.name}
-              <ChevronDown className="h-3.5 w-3.5" />
-            </button>
+              {filteredCrops.map((c) => (
+                <option key={c.id || c.name} value={c.name}>
+                  {c.name}
+                  {c.has_harvest_record ? ' ★ Harvested' : c.on_farmer_farm ? ' · On Farm' : ''}
+                </option>
+              ))}
+            </select>
           </div>
-        }
-      />
 
-      {/* ── AI Recommendation Banner ── */}
-      {d.recommendation && (
-        <div className={`mb-6 rounded-2xl border ${actionStyle.border} ${actionStyle.bg} p-4`}>
-          <div className="flex items-start gap-3">
-            <Sparkles className={`mt-0.5 h-5 w-5 ${actionStyle.text}`} />
-            <div className="flex-1">
-              <p className={`text-sm font-bold ${actionStyle.text}`}>{actionStyle.label}</p>
-              <p className="mt-1 text-xs leading-relaxed text-ink/70">{d.recommendation.reasoning}</p>
-              <p className="mt-2 text-[10px] font-medium text-ink-soft">
-                AI Confidence: {d.recommendation.confidence}% · Based on historical patterns & market indicators
-              </p>
+          <div className="lg:col-span-4">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+              Market Region (Non-Precise District/State)
+            </label>
+            <div className="mt-1.5 grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={stateFilter}
+                onChange={(e) => setStateFilter(e.target.value)}
+                placeholder="State (e.g. Maharashtra)"
+                className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink focus:outline-none"
+              />
+              <input
+                type="text"
+                value={districtFilter}
+                onChange={(e) => setDistrictFilter(e.target.value)}
+                placeholder="District (e.g. Nashik)"
+                className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink focus:outline-none"
+              />
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-ink-soft">
+              <MapPin className="h-3.5 w-3.5 text-emerald" />
+              <span>
+                {mandiData?.location?.note || 'Only non-precise state/district names are used; GPS coordinates are never shared.'}
+              </span>
+              {mandiData?.location?.requires_manual_selection && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocationConfirmed(true)
+                    if (user?.state && !stateFilter) setStateFilter(user.state)
+                    if (user?.district && !districtFilter) setDistrictFilter(user.district)
+                  }}
+                  className="rounded-lg border border-emerald/30 bg-emerald/10 px-2 py-0.5 font-semibold text-agri"
+                >
+                  Confirm Saved District
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="lg:col-span-4">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+              Display Price Unit &amp; Refresh
+            </label>
+            <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
+              <select
+                value={displayUnit}
+                onChange={(e) => setDisplayUnit(e.target.value)}
+                className="flex-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs font-semibold text-ink focus:outline-none"
+              >
+                {UNIT_OPTIONS.map((u) => (
+                  <option key={u.id} value={u.id}>{u.label}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => loadMarketIntelligence(selectedCommodity)}
+                disabled={priceLoading}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-forest to-emerald px-4 py-2 text-xs font-semibold text-white shadow-sm disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${priceLoading ? 'animate-spin' : ''}`} />
+                Refresh Live Prices
+              </button>
+            </div>
+            <div className="mt-2 flex items-center justify-between text-[11px] text-ink-soft">
+              <span>1 quintal = 100 kg · 1 tonne = 10 quintals</span>
+              <a
+                href={priceData?.source_url || 'https://data.gov.in/catalog/current-daily-price-various-commodities-various-markets-mandi'}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-agri hover:underline"
+              >
+                AGMARKNET Source <ExternalLink className="h-3 w-3" />
+              </a>
             </div>
           </div>
         </div>
-      )}
 
-      {/* ── Quick Stats Row ── */}
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-5">
-        <GlassCard className="p-4">
-          <div className="flex items-center gap-2">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]">
-              <IndianRupee className="h-4 w-4 text-agri" />
+        {/* Non-guarantee & Source status disclosures */}
+        <div className="mt-4 flex flex-col gap-2 border-t border-[var(--app-border)] pt-3 text-xs">
+          <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-amber-900">
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <span>
+              {priceData?.non_guarantee_notice ||
+                'Reported AGMARKNET modal prices reflect recent wholesale trades and do NOT guarantee your final realized price after transport, moisture/grading deductions, and mandi fees.'}
             </span>
-            <div>
-              <p className="text-lg font-bold text-agri">{fmtINR(d.currentPrice)}</p>
-              <p className="text-[10px] text-ink-soft">{fmtQtlPrice(d.currentPrice)}</p>
-            </div>
           </div>
-          <div className={`mt-2 flex items-center gap-1 text-xs font-semibold ${trendColor}`}>
-            {trendIcon}
-            {d.monthlyChange > 0 ? '+' : ''}{d.monthlyChange}% this month
-          </div>
-        </GlassCard>
 
-        <GlassCard className="p-4">
-          <div className="flex items-center gap-2">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]">
-              <MapPin className="h-4 w-4 text-blue-500" />
-            </span>
-            <div>
-              <p className="text-lg font-bold text-ink">{fmtINR(d.bestMandi.price)}</p>
-              <p className="text-[10px] text-ink-soft">{fmtQtlPrice(d.bestMandi.price)} · Best Mandi: {d.bestMandi.name}</p>
+          {loadError && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-red-800">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{loadError}</span>
             </div>
-          </div>
-          <p className="mt-2 text-[10px] text-ink-soft">{d.bestMandi.distKm} km away</p>
-        </GlassCard>
+          )}
 
-        {d.mspAnalysis?.hasMSP && (
-          <GlassCard className="p-4">
-            <div className="flex items-center gap-2">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]">
-                <Landmark className="h-4 w-4 text-purple-500" />
-              </span>
+          {sourceUnavailable && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
               <div>
-                <p className="text-lg font-bold text-ink">{fmtINR(d.mspAnalysis.msp)}</p>
-                <p className="text-[10px] text-ink-soft">MSP (Govt) · {fmtQtlPrice(d.mspAnalysis.msp)}</p>
+                <p className="font-bold">Live Market Feed Unavailable ({priceData.status})</p>
+                <p className="mt-0.5 text-[11px]">{priceData.message} AgroTech AI never displays invented prices when live records are unavailable.</p>
               </div>
             </div>
-            <div className={`mt-2 flex items-center gap-1 text-xs font-semibold ${d.mspAnalysis.premium >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
-              {d.mspAnalysis.premium >= 0 ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
-              {d.mspAnalysis.premium >= 0 ? '+' : ''}{fmtINR(d.mspAnalysis.premium)} ({d.mspAnalysis.premiumPct}%)
-            </div>
-          </GlassCard>
-        )}
-
-        <GlassCard className="p-4">
-          <div className="flex items-center gap-2">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]">
-              <Activity className="h-4 w-4 text-orange-500" />
-            </span>
-            <div>
-              <p className="text-lg font-bold text-ink">{fmtINR(d.priceSpread)}</p>
-              <p className="text-[10px] text-ink-soft">Spread · {fmtQtlPrice(d.priceSpread)}</p>
-            </div>
-          </div>
-          <p className="mt-2 text-[10px] text-ink-soft">Across {d.marketStats.totalMandis} mandis</p>
-        </GlassCard>
-
-        <GlassCard className="p-4">
-          <div className="flex items-center gap-2">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]">
-              <Target className="h-4 w-4 text-teal-500" />
-            </span>
-            <div>
-              <p className="text-lg font-bold text-ink">{fmtINR(d.forecast.peakPrice)}</p>
-              <p className="text-[10px] text-ink-soft">Forecast · {fmtQtlPrice(d.forecast.peakPrice)}</p>
-            </div>
-          </div>
-          <p className="mt-2 text-[10px] text-ink-soft">Expected by {d.forecast.peakDay}</p>
-        </GlassCard>
-      </div>
-
-      {/* ── Tab Navigation ── */}
-      <div className="mb-6 flex gap-1 overflow-x-auto rounded-2xl border border-[var(--app-border)] bg-[var(--app-bg)] p-1">
-        {TABS.map(({ key, label, icon: Icon }) => (
-          <button
-            key={key}
-            onClick={() => setActiveTab(key)}
-            className={`flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-semibold transition-all ${
-              activeTab === key
-                ? 'bg-white text-agri shadow-sm'
-                : 'text-ink-soft hover:text-ink'
-            }`}
-          >
-            <Icon className="h-3.5 w-3.5" />
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* ── Tab Content ── */}
-      {activeTab === 'overview' && <OverviewTab data={d} cropName={selectedCrop.name} />}
-      {activeTab === 'mandis' && <MandisTab data={d} cropName={selectedCrop.name} />}
-      {activeTab === 'forecast' && <ForecastTab data={d} cropName={selectedCrop.name} />}
-      {activeTab === 'compare' && <CompareTab currentCropId={d.cropId} allCrops={allCrops} />}
-
-      {/* ── Crop Switcher Modal ── */}
-      <CropSwitcher
-        crops={allCrops}
-        activeCropId={selectedCrop.id}
-        onSelect={handleCropSwitch}
-        isOpen={switcherOpen}
-        onClose={() => setSwitcherOpen(false)}
-      />
-    </div>
-  )
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   TAB: OVERVIEW
-   ═══════════════════════════════════════════════════════════════ */
-function OverviewTab({ data, cropName }) {
-  return (
-    <div className="space-y-6">
-      {/* ── Price Trend Chart + Supply-Demand ── */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <GlassCard className="p-5 lg:col-span-2">
-          <div className="mb-4 flex items-center justify-between">
-            <p className="text-sm font-bold text-ink">7-Month Price Trend — {cropName} (₹/quintal and ₹/kg)</p>
-            <span className="rounded-lg bg-[var(--app-bg)] px-2 py-1 text-[10px] font-medium text-ink-soft">
-              Updated {new Date(data.lastUpdated).toLocaleDateString('en-IN')}
-            </span>
-          </div>
-          <ResponsiveContainer width="100%" height={280}>
-            <AreaChart data={data.priceTrend}>
-              <defs>
-                <linearGradient id="trendGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--app-primary)" stopOpacity={0.3} />
-                  <stop offset="100%" stopColor="var(--app-primary)" stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(191,226,198,0.15)" />
-              <XAxis dataKey="month" tick={{ fontSize: 12, fill: 'var(--app-primary-dark)' }} axisLine={false} tickLine={false} />
-              <YAxis
-                domain={['dataMin - 100', 'dataMax + 100']}
-                tick={{ fontSize: 11, fill: 'var(--app-primary-dark)' }}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={(v) => `₹${fmt(v)}`}
-              />
-              <Tooltip
-                contentStyle={{ borderRadius: 12, border: '1px solid rgba(191,226,198,0.2)', fontSize: 12 }}
-                formatter={(value) => [fmtQtlPrice(value), 'Price']}
-              />
-              {data.mspAnalysis?.hasMSP && (
-                <ReferenceLine
-                  y={data.mspAnalysis.msp}
-                  stroke="var(--app-violet)"
-                  strokeDasharray="6 4"
-                  strokeWidth={1.5}
-                  label={{ value: `MSP ₹${fmt(data.mspAnalysis.msp)}`, position: 'right', fontSize: 10, fill: 'var(--app-violet)' }}
-                />
-              )}
-              <Area type="monotone" dataKey="price" stroke="var(--app-primary)" strokeWidth={2.5} fill="url(#trendGradient)" dot={{ r: 4, fill: 'var(--app-primary)' }} />
-            </AreaChart>
-          </ResponsiveContainer>
-        </GlassCard>
-
-        {/* Supply-Demand Indicators */}
-        <GlassCard className="p-5">
-          <p className="mb-4 text-sm font-bold text-ink">Supply & Demand</p>
-          <div className="space-y-4">
-            {[
-              { label: 'Arrivals', value: data.supplyDemand.arrivalStatus, icon: Truck, color: 'text-blue-500' },
-              { label: 'Demand', value: data.supplyDemand.demandLevel, icon: Users, color: 'text-emerald-500' },
-              { label: 'Stock', value: data.supplyDemand.stockPosition, icon: Boxes, color: 'text-amber-500' },
-              { label: 'Export', value: data.supplyDemand.exportOutlook, icon: ArrowUpRight, color: 'text-purple-500' },
-              { label: 'Govt', value: data.supplyDemand.govtProcurement, icon: Landmark, color: 'text-indigo-500' },
-            ].map((item) => (
-              <div key={item.label} className="flex items-start gap-2.5">
-                <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)]`}>
-                  <item.icon className={`h-3.5 w-3.5 ${item.color}`} />
-                </span>
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">{item.label}</p>
-                  <p className="text-xs leading-snug text-ink">{item.value}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </GlassCard>
-      </div>
-
-      {/* ── Price by Market Location (Bar Chart) ── */}
-      <GlassCard className="p-5">
-        <p className="mb-4 text-sm font-bold text-ink">Price Comparison Across Mandis — {cropName}</p>
-        <ResponsiveContainer width="100%" height={260}>
-          <BarChart data={data.nearbyMandis} layout="vertical">
-            <CartesianGrid strokeDasharray="3 3" stroke="rgba(191,226,198,0.12)" horizontal={false} />
-            <XAxis
-              type="number"
-              tick={{ fontSize: 11, fill: 'var(--app-primary-dark)' }}
-              axisLine={false}
-              tickLine={false}
-              tickFormatter={(v) => `₹${fmt(v)}`}
-            />
-            <YAxis
-              type="category"
-              dataKey="name"
-              tick={{ fontSize: 11, fill: 'var(--app-primary-dark)' }}
-              axisLine={false}
-              tickLine={false}
-              width={110}
-            />
-            <Tooltip
-              contentStyle={{ borderRadius: 12, border: '1px solid rgba(191,226,198,0.2)', fontSize: 12 }}
-              formatter={(value) => [fmtQtlPrice(value), 'Price']}
-            />
-            <Bar dataKey="price" radius={[0, 8, 8, 0]} barSize={24}>
-              {data.nearbyMandis.map((entry, idx) => (
-                <Cell key={idx} fill={idx === 0 ? 'var(--app-primary)' : idx === data.nearbyMandis.length - 1 ? 'var(--app-danger)' : 'var(--app-info)'} />
-              ))}
-            </Bar>
-          </BarChart>
-        </ResponsiveContainer>
-        <div className="mt-3 flex items-center gap-4 text-[10px] text-ink-soft">
-          <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded bg-[var(--app-primary)]" /> Best Price</span>
-          <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded bg-[var(--app-info)]" /> Other Mandis</span>
-          <span className="flex items-center gap-1"><span className="h-2.5 w-2.5 rounded bg-[var(--app-danger)]" /> Lowest</span>
+          )}
         </div>
       </GlassCard>
 
-      {/* ── MSP Analysis Card ── */}
-      {data.mspAnalysis && (
-        <GlassCard className="p-5">
-          <div className="flex items-center gap-2">
-            <Landmark className="h-4.5 w-4.5 text-purple-500" />
-            <p className="text-sm font-bold text-ink">MSP vs Market Price Analysis</p>
+      {/* Top Stats Summary */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <StatsCard
+          title="Highest Quoted Modal"
+          value={highestQuotedModal ? `${formatINR(highestQuotedModal.display_modal_price)}${unitSuffix}` : 'Unavailable'}
+          subtitle={highestQuotedModal ? `${highestQuotedModal.market} (gross quote only)` : 'No verified live price loaded'}
+          icon={Sparkles}
+        />
+        <StatsCard
+          title="Verified Mandi Quotes"
+          value={String(records.length)}
+          subtitle={priceData?.search_scope ? `Scope: ${priceData.search_scope}` : 'Live AGMARKNET feed'}
+          icon={Store}
+        />
+        <StatsCard
+          title="Latest Arrival Date"
+          value={latestArrivalDate || '—'}
+          subtitle={records[0]?.freshness?.label || 'Date shown per quote'}
+          icon={Wheat}
+        />
+        <StatsCard
+          title="Saved Watchlist Targets"
+          value={String(watchlist.length)}
+          subtitle={user ? 'Synced to your farmer account' : 'Log in to save watchlist targets'}
+          icon={Bell}
+        />
+      </div>
+
+      {isDailyUse && (
+        <GlassCard className="flex flex-col gap-3 border border-amber-200 bg-amber-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-xs text-amber-950">
+            <p className="font-bold">Daily Use Mode — Public Market Prices Only</p>
+            <p className="mt-0.5 text-amber-900">
+              Your private farm allocations, watchlists, exact coordinates, and Session 8 harvest quantities are hidden in Daily Use mode.
+            </p>
           </div>
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] p-3 text-center">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Market Price</p>
-              <p className="mt-1 text-xl font-bold text-agri">{fmtINR(data.mspAnalysis.currentPrice)}</p>
-              <p className="text-[10px] text-ink-soft">{fmtQtlPrice(data.mspAnalysis.currentPrice)}</p>
+          <button
+            type="button"
+            onClick={() => setAppMode(APP_MODES.MY_FARM)}
+            className="shrink-0 rounded-xl bg-gradient-to-r from-forest to-emerald px-4 py-2 text-xs font-semibold text-white"
+          >
+            Switch to My Farm Mode
+          </button>
+        </GlassCard>
+      )}
+
+      {/* Sub-navigation Tabs */}
+      <div className="flex flex-wrap gap-2">
+        {[
+          { id: 'prices', label: 'Crop Market Prices', icon: Scale },
+          { id: 'map', label: `Mandi Map & Routes (${mandiData?.verified_markers_count ?? 0})`, icon: MapPin },
+          ...(!isDailyUse && user ? [{ id: 'farm', label: `My Farm Crops (${farmOverview?.crops_count ?? 0})`, icon: Wheat }] : []),
+          { id: 'compare', label: 'Mandi Comparison & Net Return', icon: Calculator },
+          { id: 'trends', label: 'Market Timing & Trends', icon: TrendingUp },
+          { id: 'watchlist', label: 'My Price Watchlist', icon: Bell },
+        ].map((tab) => {
+          const Icon = tab.icon
+          const active = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
+                active
+                  ? 'bg-gradient-to-r from-forest to-emerald text-white shadow-sm'
+                  : 'border border-[var(--app-border)] bg-[var(--app-surface)] text-ink-soft hover:text-ink'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {tab.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Section B: Crop Market Prices + Nearby Mandis */}
+      {activeTab === 'prices' && (
+        <div className="space-y-4">
+          <GlassCard className="p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-display text-base font-bold text-ink">
+                  Verified Mandi Prices — {selectedCommodity}
+                </h2>
+                <p className="text-xs text-ink-soft">
+                  Source unit preserved alongside converted display unit ({displayUnit}). Road distances are never estimated without verified routing.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedVariety}
+                  onChange={(e) => setSelectedVariety(e.target.value)}
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs text-ink focus:outline-none"
+                >
+                  <option value="">All Varieties</option>
+                  {(priceData?.available_varieties || []).map((v) => (
+                    <option key={v} value={v}>{v}</option>
+                  ))}
+                </select>
+                <select
+                  value={selectedMarket}
+                  onChange={(e) => setSelectedMarket(e.target.value)}
+                  aria-label="Filter by mandi market"
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1.5 text-xs text-ink focus:outline-none"
+                >
+                  <option value="">All Markets</option>
+                  {availableMarkets.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+                {user && !isDailyUse && (
+                  <button
+                    type="button"
+                    onClick={() => handleAddToWatchlist()}
+                    disabled={watchlistLoading}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald/30 bg-emerald/10 px-3 py-1.5 text-xs font-semibold text-agri hover:bg-emerald/15"
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5" /> Watch {selectedCommodity}
+                  </button>
+                )}
+              </div>
             </div>
-            {data.mspAnalysis.hasMSP ? (
-              <>
-                <div className="rounded-xl border border-purple-100 bg-purple-50/50 p-3 text-center">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-purple-600">MSP (Govt)</p>
-                  <p className="mt-1 text-xl font-bold text-purple-600">{fmtINR(data.mspAnalysis.msp)}</p>
-                  <p className="text-[10px] text-purple-400">{fmtQtlPrice(data.mspAnalysis.msp)} · guaranteed price</p>
-                </div>
-                <div className={`rounded-xl border p-3 text-center ${data.mspAnalysis.premium >= 0 ? 'border-emerald-100 bg-emerald-50/50' : 'border-red-100 bg-red-50/50'}`}>
-                  <p className={`text-[10px] font-bold uppercase tracking-wider ${data.mspAnalysis.premium >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
-                    Premium / Discount
-                  </p>
-                  <p className={`mt-1 text-xl font-bold ${data.mspAnalysis.premium >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
-                    {data.mspAnalysis.premium >= 0 ? '+' : ''}{fmtINR(data.mspAnalysis.premium)}
-                  </p>
-                  <p className={`text-[10px] ${data.mspAnalysis.premium >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                    {data.mspAnalysis.premiumPct}%
-                  </p>
-                </div>
-              </>
-            ) : (
-              <div className="col-span-2 flex items-center justify-center rounded-xl border border-amber-100 bg-amber-50/50 p-3">
-                <p className="text-xs text-amber-600">{data.mspAnalysis.message}</p>
+            {priceData?.data_quality && (
+              <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-ink-soft">
+                <span className="rounded-lg bg-[var(--app-bg)] px-2 py-0.5 font-semibold text-ink">
+                  Source: {priceData.data_quality.source_name}
+                </span>
+                <span>Retrieved: {priceData.data_quality.retrieved_at}</span>
+                {priceData.data_quality.has_historical_records && (
+                  <span className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-800">
+                    Contains older historical records (&gt;14 days)
+                  </span>
+                )}
               </div>
             )}
-          </div>
-          {data.mspAnalysis.hasMSP && (
-            <p className="mt-3 text-xs leading-relaxed text-ink/70">{data.mspAnalysis.verdict}</p>
+
+            {!records.length ? (
+              <div className="mt-4 rounded-xl border border-dashed border-[var(--app-border)] p-6 text-center text-xs text-ink-soft">
+                {priceData?.message || 'No matching AGMARKNET records found for the selected filters. Try clearing district or changing crop.'}
+              </div>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full min-w-[720px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--app-border)] text-[11px] uppercase tracking-wider text-ink-soft">
+                      <th className="py-2 pr-3">Mandi / District</th>
+                      <th className="py-2 pr-3">Variety &amp; Grade</th>
+                      <th className="py-2 pr-3">Arrival Date</th>
+                      <th className="py-2 pr-3 text-right">Min</th>
+                      <th className="py-2 pr-3 text-right">Max</th>
+                      <th className="py-2 pr-3 text-right">Modal ({displayUnit})</th>
+                      <th className="py-2 text-right">Source Quote</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--app-border)]">
+                    {records.map((r, idx) => {
+                      const minConverted = convertPriceClient(r.min_price, r.source_unit, displayUnit)
+                      const maxConverted = convertPriceClient(r.max_price, r.source_unit, displayUnit)
+                      return (
+                        <tr key={`${r.market}-${r.variety}-${r.arrival_date}-${idx}`} className="hover:bg-[var(--app-bg)]/60">
+                          <td className="py-2.5 pr-3">
+                            <p className="font-bold text-ink">{r.market || 'Unknown Mandi'}</p>
+                            <p className="text-[11px] text-ink-soft">
+                              {[r.district, r.state].filter(Boolean).join(', ')}
+                            </p>
+                          </td>
+                          <td className="py-2.5 pr-3 text-ink-soft">
+                            {r.variety || 'Standard'}{r.grade ? ` · ${r.grade}` : ''}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <p className="font-medium text-ink">{r.arrival_date || 'N/A'}</p>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                              <FreshnessBadge freshness={r.freshness} />
+                              {r.record_type && (
+                                <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                  r.record_type === 'historical'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald/10 text-agri'
+                                }`}>
+                                  {r.record_type}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 pr-3 text-right text-ink-soft">{formatINR(minConverted)}</td>
+                          <td className="py-2.5 pr-3 text-right text-ink-soft">{formatINR(maxConverted)}</td>
+                          <td className="py-2.5 pr-3 text-right font-bold text-agri">
+                            <p>{formatINR(r.display_modal_price)}{unitSuffix}</p>
+                            {r.price_per_kg != null && r.price_per_quintal != null && (
+                              <p className="text-[10px] font-normal text-ink-soft">
+                                {formatINR(r.price_per_quintal)}/qtl · {formatINR(r.price_per_kg)}/kg
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-2.5 text-right text-[11px] text-ink-soft">
+                            {formatINR(r.modal_price)}/{r.source_unit}
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </GlassCard>
+
+          {/* Regional & Nearby Mandis Summary */}
+          <GlassCard className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-bold text-ink">Nearby &amp; Regional Mandis</h3>
+                <p className="text-xs text-ink-soft">
+                  Straight-line distance is shown ONLY where verified coordinates exist and permission is granted (never road distance).
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={mandiSort}
+                  onChange={(e) => setMandiSort(e.target.value)}
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-1 text-xs text-ink"
+                >
+                  <option value="distance">Sort: Nearest First</option>
+                  <option value="price">Sort: Highest Modal</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('compare')}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-agri hover:underline"
+                >
+                  Compare Net Realization <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            {mandisList.length === 0 ? (
+              <p className="mt-3 text-xs text-ink-soft">{mandiData?.message || 'No regional mandis returned for the current scope.'}</p>
+            ) : (
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {mandisList.slice(0, 9).map((m, idx) => (
+                  <div key={`${m.market}-${idx}`} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-ink">{m.market}</p>
+                        <p className="text-[11px] text-ink-soft">{[m.district, m.state].filter(Boolean).join(', ')}</p>
+                      </div>
+                      <span className="rounded-lg bg-emerald/10 px-2 py-0.5 font-bold text-agri">
+                        {formatINR(m.display_modal_price)}{unitSuffix}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-[11px] text-ink-soft">
+                      {m.distance_available
+                        ? `Straight-line ~${m.distance_km} km (not road)`
+                        : 'Distance: Unavailable'} · Variety: {m.variety || 'Standard'}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </GlassCard>
+        </div>
+      )}
+
+      {/* Interactive Mandi Map & Route Intelligence Tab */}
+      {activeTab === 'map' && (
+        <GlassCard className="p-5">
+          {priceLoading ? (
+            <PageLoader label="Loading verified mandi coordinates & market quotes…" />
+          ) : (
+            <MandiMapPanel
+              mandis={mandisList}
+              allRecords={records}
+              displayUnit={displayUnit}
+              selectedCommodity={selectedCommodity}
+              selectedMandiKey={selectedMandiKey}
+              onSelectMandi={handleSelectMandi}
+              routeResult={routeResult}
+              routeLoading={routeLoading}
+              onCalculateRoute={handleCalculateRoute}
+              isDailyUse={isDailyUse}
+              farmerLoggedIn={Boolean(user)}
+              farmCrops={farmOverview?.crops || []}
+            />
           )}
         </GlassCard>
       )}
 
-      {/* ── Market Stats Summary ── */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <GlassCard className="p-4 text-center">
-          <Store className="mx-auto h-5 w-5 text-agri" />
-          <p className="mt-2 text-lg font-bold text-ink">{data.marketStats.totalMandis}</p>
-          <p className="text-[10px] text-ink-soft">Mandis Tracked</p>
-        </GlassCard>
-        <GlassCard className="p-4 text-center">
-          <Scale className="mx-auto h-5 w-5 text-blue-500" />
-          <p className="mt-2 text-lg font-bold text-ink">{fmtINR(data.marketStats.avgPrice)}</p>
-          <p className="text-[10px] text-ink-soft">Avg · {fmtQtlPrice(data.marketStats.avgPrice)}</p>
-        </GlassCard>
-        <GlassCard className="p-4 text-center">
-          <Package className="mx-auto h-5 w-5 text-amber-500" />
-          <p className="mt-2 text-lg font-bold text-ink">{fmt(data.marketStats.totalArrivals)}</p>
-          <p className="text-[10px] text-ink-soft">Daily Arrivals (qtl)</p>
-        </GlassCard>
-        <GlassCard className="p-4 text-center">
-          <Users className="mx-auto h-5 w-5 text-purple-500" />
-          <p className="mt-2 text-lg font-bold text-ink">{data.marketStats.activeTradersTotal}</p>
-          <p className="text-[10px] text-ink-soft">Active Traders</p>
-        </GlassCard>
-      </div>
-    </div>
-  )
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   TAB: NEARBY MANDIS
-   ═══════════════════════════════════════════════════════════════ */
-function MandisTab({ data, cropName }) {
-  const mandis = data.nearbyMandis || []
-
-  return (
-    <div className="space-y-6">
-      <GlassCard className="overflow-hidden">
-        <div className="border-b border-[var(--app-border)] px-5 py-3">
-          <p className="text-sm font-bold text-ink">Nearby APMC Mandis — {cropName}</p>
-          <p className="mt-0.5 text-[10px] text-ink-soft">Sorted by highest price. Sell at the top mandi for maximum returns.</p>
-        </div>
-
-        {/* Table header */}
-        <div className="hidden border-b border-[var(--app-border)] bg-[var(--app-bg)] px-5 py-2 sm:grid sm:grid-cols-7 sm:gap-2">
-          {['Mandi', 'State', 'Distance', 'Price/qtl · kg', 'Weekly Δ', 'Arrivals', 'Traders'].map((h) => (
-            <p key={h} className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">{h}</p>
-          ))}
-        </div>
-
-        {/* Rows */}
-        {mandis.map((m, idx) => {
-          const isTop = idx === 0
-          return (
-            <div
-              key={m.name}
-              className={`grid grid-cols-2 gap-2 border-b border-[var(--app-border)]/50 px-5 py-3 sm:grid-cols-7 ${isTop ? 'bg-emerald/5' : ''}`}
-            >
-              <div className="flex items-center gap-2">
-                <MapPin className={`h-3.5 w-3.5 ${isTop ? 'text-agri' : 'text-ink-soft'}`} />
-                <p className={`text-xs ${isTop ? 'font-bold text-agri' : 'font-medium text-ink'}`}>
-                  {m.name}
-                  {isTop && <span className="ml-1 text-[9px] font-medium text-emerald-500">★ BEST</span>}
-                </p>
-              </div>
-              <p className="text-xs text-ink-soft">{m.state}</p>
-              <p className="text-xs text-ink">{m.distKm} km</p>
-              <div><p className={`text-xs font-bold ${isTop ? 'text-agri' : 'text-ink'}`}>{fmtINR(m.price)}/qtl</p><p className="text-[10px] text-ink-soft">₹{(Number(m.price || 0) / 100).toFixed(2)}/kg</p></div>
-              <p className={`flex items-center gap-0.5 text-xs font-semibold ${m.weeklyChange >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
-                {m.weeklyChange >= 0 ? <ArrowUpRight className="h-3 w-3" /> : <ArrowDownRight className="h-3 w-3" />}
-                {m.weeklyChange >= 0 ? '+' : ''}{m.weeklyChange}%
-              </p>
-              <p className="text-xs text-ink">{fmt(m.arrivals)} qtl</p>
-              <p className="text-xs text-ink">{m.tradersActive}</p>
-            </div>
-          )
-        })}
-      </GlassCard>
-
-      {/* Revenue impact calculator */}
-      <GlassCard className="p-5">
-        <p className="mb-3 text-sm font-bold text-ink">💡 Revenue Impact — Choosing the Right Mandi</p>
-        {mandis.length >= 2 && (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="rounded-xl border border-emerald-100 bg-emerald-50/50 p-3 text-center">
-              <p className="text-[10px] font-bold uppercase text-emerald-600">Sell at {mandis[0].name}</p>
-              <p className="mt-1 text-lg font-bold text-emerald-600">{fmtINR(mandis[0].price * 10)}</p>
-              <p className="text-[10px] text-emerald-400">Revenue per 10 qtl</p>
-            </div>
-            <div className="rounded-xl border border-red-100 bg-red-50/50 p-3 text-center">
-              <p className="text-[10px] font-bold uppercase text-red-600">Sell at {mandis[mandis.length - 1].name}</p>
-              <p className="mt-1 text-lg font-bold text-red-600">{fmtINR(mandis[mandis.length - 1].price * 10)}</p>
-              <p className="text-[10px] text-red-400">Revenue per 10 qtl</p>
-            </div>
-            <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3 text-center">
-              <p className="text-[10px] font-bold uppercase text-blue-600">You Save</p>
-              <p className="mt-1 text-lg font-bold text-blue-600">{fmtINR((mandis[0].price - mandis[mandis.length - 1].price) * 10)}</p>
-              <p className="text-[10px] text-blue-400">Extra per 10 qtl by choosing best mandi</p>
-            </div>
-          </div>
-        )}
-      </GlassCard>
-
-      {/* Transport tip */}
-      <div className="flex items-start gap-2.5 rounded-2xl bg-[var(--app-bg)] px-4 py-3 text-xs text-ink/70">
-        <Truck className="mt-0.5 h-4 w-4 shrink-0 text-ink-soft" />
-        <span>
-          <strong className="text-ink">Transport Tip:</strong> For mandis beyond 30 km, use a shared-truck or FPO aggregation
-          to reduce freight cost. Factor ₹15–25/qtl/km when comparing net realisation.
-        </span>
-      </div>
-    </div>
-  )
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   TAB: PRICE FORECAST
-   ═══════════════════════════════════════════════════════════════ */
-function ForecastTab({ data, cropName }) {
-  const fc = data.forecast
-  if (!fc) return null
-
-  const trendLabel = fc.trendDirection === 'rising' ? '📈 Rising' : fc.trendDirection === 'falling' ? '📉 Falling' : '➡️ Stable'
-  const trendColor = fc.trendDirection === 'rising' ? 'text-emerald-600' : fc.trendDirection === 'falling' ? 'text-red-500' : 'text-amber-600'
-
-  return (
-    <div className="space-y-6">
-      {/* Disclaimer */}
-      <div className="flex items-start gap-2 rounded-2xl bg-amber-50 px-4 py-3 text-xs font-medium text-amber-700">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-        AI-modeled forecast. Actual prices depend on weather, govt policy, and real-time supply. Use as directional guidance.
-      </div>
-
-      {/* Forecast KPIs */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <GlassCard className="p-4 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Current Price</p>
-          <p className="mt-1 text-xl font-bold text-ink">{fmtQtlPrice(data.currentPrice)}</p>
-        </GlassCard>
-        <GlassCard className="p-4 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Peak Forecast</p>
-          <p className="mt-1 text-xl font-bold text-agri">{fmtQtlPrice(fc.peakPrice)}</p>
-        </GlassCard>
-        <GlassCard className="p-4 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Expected By</p>
-          <p className="mt-1 text-xl font-bold text-ink">{fc.peakDay}</p>
-        </GlassCard>
-        <GlassCard className="p-4 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">Trend Direction</p>
-          <p className={`mt-1 text-xl font-bold ${trendColor}`}>{trendLabel}</p>
-        </GlassCard>
-      </div>
-
-      {/* Forecast Chart with confidence band */}
-      <GlassCard className="p-5">
-        <p className="mb-4 text-sm font-bold text-ink">15-Day Price Forecast — {cropName}</p>
-        <ResponsiveContainer width="100%" height={320}>
-          <AreaChart data={fc.forecast}>
-            <defs>
-              <linearGradient id="fcHigh" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--app-primary)" stopOpacity={0.15} />
-                <stop offset="100%" stopColor="var(--app-primary)" stopOpacity={0} />
-              </linearGradient>
-              <linearGradient id="fcBand" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--app-info)" stopOpacity={0.1} />
-                <stop offset="100%" stopColor="var(--app-info)" stopOpacity={0.02} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgba(191,226,198,0.12)" />
-            <XAxis dataKey="day" tick={{ fontSize: 12, fill: 'var(--app-primary-dark)' }} axisLine={false} tickLine={false} />
-            <YAxis
-              domain={['dataMin - 150', 'dataMax + 150']}
-              tick={{ fontSize: 11, fill: 'var(--app-primary-dark)' }}
-              axisLine={false}
-              tickLine={false}
-              tickFormatter={(v) => `₹${fmt(v)}`}
-            />
-            <Tooltip
-              contentStyle={{ borderRadius: 12, border: '1px solid rgba(191,226,198,0.2)', fontSize: 12 }}
-              formatter={(value, name) => {
-                const labels = { predicted: 'Predicted', high: 'High Estimate', low: 'Low Estimate' }
-                return [fmtQtlPrice(value), labels[name] || name]
-              }}
-            />
-            {/* Confidence band */}
-            <Area type="monotone" dataKey="high" stroke="none" fill="url(#fcBand)" />
-            <Area type="monotone" dataKey="low" stroke="none" fill="url(#fcBand)" />
-            {/* Main predicted line */}
-            <Area
-              type="monotone"
-              dataKey="predicted"
-              stroke="var(--app-primary)"
-              strokeWidth={2.5}
-              fill="url(#fcHigh)"
-              dot={{ r: 5, fill: 'var(--app-primary)', strokeWidth: 2, stroke: 'var(--app-surface)' }}
-            />
-            {/* Confidence bounds as lines */}
-            <Line type="monotone" dataKey="high" stroke="var(--app-info)" strokeWidth={1} strokeDasharray="4 4" dot={false} />
-            <Line type="monotone" dataKey="low" stroke="var(--app-accent)" strokeWidth={1} strokeDasharray="4 4" dot={false} />
-            <ReferenceLine
-              y={data.currentPrice}
-              stroke="var(--app-danger)"
-              strokeDasharray="6 4"
-              strokeWidth={1}
-              label={{ value: 'Current', position: 'right', fontSize: 10, fill: 'var(--app-danger)' }}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-        <div className="mt-3 flex flex-wrap items-center gap-4 text-[10px] text-ink-soft">
-          <span className="flex items-center gap-1"><span className="h-0.5 w-4 bg-[var(--app-primary)]" /> Predicted Price</span>
-          <span className="flex items-center gap-1"><span className="h-0.5 w-4 border-t-2 border-dashed border-[var(--app-info)]" /> Upper Bound</span>
-          <span className="flex items-center gap-1"><span className="h-0.5 w-4 border-t-2 border-dashed border-[var(--app-accent)]" /> Lower Bound</span>
-          <span className="flex items-center gap-1"><span className="h-0.5 w-4 border-t-2 border-dashed border-red-500" /> Current Price</span>
-        </div>
-      </GlassCard>
-
-      {/* Potential gain card */}
-      {fc.peakGain > 0 && (
-        <GlassCard className="border-emerald-100 bg-emerald-50/30 p-5">
-          <div className="flex items-center gap-3">
-            <TrendingUp className="h-6 w-6 text-emerald-600" />
+      {/* Multi-Crop Farm Portfolio & Harvest-Linked Market Intelligence */}
+      {activeTab === 'farm' && !isDailyUse && (
+        <GlassCard className="p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-sm font-bold text-emerald-700">
-                Potential +{fc.peakGain}% gain by holding until {fc.peakDay}
-              </p>
-              <p className="mt-0.5 text-xs text-emerald-600/70">
-                From {fmtQtlPrice(data.currentPrice)} → {fmtQtlPrice(fc.peakPrice)}.
-                On 10 quintals, that's an extra {fmtINR((fc.peakPrice - data.currentPrice) * 10)}.
+              <h2 className="font-display text-base font-bold text-ink">
+                My Farm Multi-Crop Market Overview
+              </h2>
+              <p className="text-xs text-ink-soft">
+                {farmOverview?.financial_separation_notice || 'Links active crops and unsold Session 8 harvest quantities with live market prices without modifying financial records.'}
               </p>
             </div>
           </div>
+
+          {!(farmOverview?.crops?.length) ? (
+            <div className="mt-4 rounded-xl border border-dashed border-[var(--app-border)] p-6 text-center text-xs text-ink-soft">
+              Add active or harvested crop allocations in My Farm Profile to compare all of your farm crops together here.
+            </div>
+          ) : (
+            <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {farmOverview.crops.map((item) => {
+                const ms = item.market_summary || {}
+                const hs = item.harvest_summary || {}
+                return (
+                  <div key={item.commodity} className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="font-display text-sm font-bold text-ink">{item.commodity}</h3>
+                          {item.approaching_or_harvested && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                              Approaching / Harvested
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-ink-soft">
+                          {item.allocations.map((a) => `${a.plot_name || 'Plot'} (${a.allocated_acres} ac · ${a.readiness_label || 'Active'})`).join(' | ')}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCommodity(item.commodity)
+                          setSelectedMarket('')
+                          setActiveTab('prices')
+                        }}
+                        className="shrink-0 rounded-xl border border-emerald/30 bg-emerald/10 px-3 py-1.5 text-[11px] font-semibold text-agri hover:bg-emerald/15"
+                      >
+                        Analyze Crop
+                      </button>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-2 gap-2">
+                      <div className="rounded-xl bg-[var(--app-bg)] p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-ink-soft">Latest Modal Quote</p>
+                        {ms.latest_modal_per_quintal != null ? (
+                          <>
+                            <p className="mt-1 font-display text-sm font-bold text-agri">
+                              {formatINR(ms.latest_modal_per_quintal)}/qtl ({formatINR(ms.latest_modal_per_kg)}/kg)
+                            </p>
+                            <p className="text-[10px] text-ink-soft">
+                              {ms.latest_market} · {ms.latest_arrival_date || 'Date N/A'} ({ms.record_type})
+                            </p>
+                          </>
+                        ) : (
+                          <p className="mt-1 text-[11px] text-amber-800">{ms.message || 'Live quote unavailable'}</p>
+                        )}
+                      </div>
+                      <div className="rounded-xl bg-[var(--app-bg)] p-2.5">
+                        <p className="text-[10px] font-bold uppercase text-ink-soft">Harvest &amp; Sales Separation</p>
+                        <p className="mt-1 font-semibold text-ink">
+                          Harvested: {hs.total_harvested_quintals ?? 0} q · Unsold: {hs.unsold_harvested_quintals ?? 0} q
+                        </p>
+                        <p className="text-[10px] text-ink-soft">
+                          Potential Unsold Ref.: {hs.estimated_potential_unsold_value_inr != null ? formatINR(hs.estimated_potential_unsold_value_inr) : '—'}
+                        </p>
+                        <p className="text-[10px] font-semibold text-emerald-700">
+                          Realized Sales: {hs.realized_sales_revenue_inr != null ? formatINR(hs.realized_sales_revenue_inr) : '₹0 / Not sold yet'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </GlassCard>
       )}
-    </div>
-  )
-}
 
-/* ═══════════════════════════════════════════════════════════════
-   TAB: CROP COMPARISON
-   ═══════════════════════════════════════════════════════════════ */
-function CompareTab({ currentCropId, allCrops }) {
-  const [comparison, setComparison] = useState(null)
-  const [loading, setLoading] = useState(true)
+      {/* Sections C & D: Mandi Comparison + Session 8 Harvest Support + Selling Expenses */}
+      {activeTab === 'compare' && (
+        <GlassCard className="p-5">
+          <h2 className="font-display text-base font-bold text-ink">
+            Mandi Comparison &amp; Net Realization Calculator
+          </h2>
+          <p className="mt-1 text-xs text-ink-soft">
+            {isDailyUse
+              ? 'Enter hypothetical quantity plus your transport and mandi expenses to compare selling options.'
+              : 'Link a recorded Session 8 actual harvest or enter sellable quantity plus your actual transport and mandi expenses. Net realization is computed ONLY when quantity and transport cost are provided.'}
+          </p>
 
-  // Compare with 8 top-traded crops + current crop
-  const COMPARE_IDS = useMemo(() => {
-    const defaults = ['soybean', 'wheat', 'rice', 'cotton', 'chickpea', 'onion', 'tomato', 'groundnut', 'sugarcane', 'turmeric']
-    if (!defaults.includes(currentCropId)) defaults.unshift(currentCropId)
-    return defaults.slice(0, 10)
-  }, [currentCropId])
+          <form onSubmit={handleCompareMandis} className="mt-4 space-y-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                  Link Session 8 Actual Harvest (Optional)
+                </label>
+                <select
+                  value={selectedHarvestId}
+                  onChange={(e) => handleSelectHarvestRecord(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink focus:outline-none"
+                >
+                  <option value="">Manual quantity entry (no harvest linked)</option>
+                  {harvestRecords.map((hr) => (
+                    <option key={hr.id} value={hr.id}>
+                      {hr.crop_name} · Round #{hr.round_number} · {hr.actual_quantity} {hr.quantity_unit} ({hr.harvest_date})
+                    </option>
+                  ))}
+                </select>
+                {selectedHarvestRecord && (
+                  <p className="mt-1 text-[11px] text-agri">
+                    Read-only link: {selectedHarvestRecord.actual_quantity} {selectedHarvestRecord.quantity_unit} ({selectedHarvestRecord.quality_grade}). Original harvest record will not be altered.
+                  </p>
+                )}
+              </div>
 
-  useEffect(() => {
-    setLoading(true)
-    getCropPriceComparison(COMPARE_IDS)
-      .then(setComparison)
-      .catch(console.error)
-      .finally(() => setLoading(false))
-  }, [COMPARE_IDS])
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                  Sellable Quantity
+                </label>
+                <div className="mt-1 flex gap-2">
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    disabled={Boolean(selectedHarvestId)}
+                    value={manualQuantity}
+                    onChange={(e) => setManualQuantity(e.target.value)}
+                    placeholder="e.g. 25"
+                    className="w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink disabled:opacity-60"
+                  />
+                  <select
+                    disabled={Boolean(selectedHarvestId)}
+                    value={quantityUnit}
+                    onChange={(e) => setQuantityUnit(e.target.value)}
+                    className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-2.5 py-2 text-xs text-ink disabled:opacity-60"
+                  >
+                    <option value="quintal">Quintals</option>
+                    <option value="kg">kg</option>
+                    <option value="tonne">Tonnes</option>
+                  </select>
+                </div>
+              </div>
 
-  if (loading) return <PageLoader label="Comparing crop prices…" />
-  if (!comparison?.length) return <p className="py-10 text-center text-sm text-ink-soft">No comparison data available.</p>
-
-  // Normalize prices for radar chart (scale to 0-100)
-  const maxPrice = Math.max(...comparison.map((c) => c.price))
-  const radarData = comparison.map((c) => ({
-    crop: c.name,
-    price: Math.round((c.price / maxPrice) * 100),
-    rawPrice: c.price,
-  }))
-
-  return (
-    <div className="space-y-6">
-      {/* Bar chart comparison */}
-      <GlassCard className="p-5">
-        <p className="mb-4 text-sm font-bold text-ink">Price Comparison — Top Crops (₹/quintal and ₹/kg)</p>
-        <ResponsiveContainer width="100%" height={340}>
-          <BarChart data={comparison}>
-            <CartesianGrid strokeDasharray="3 3" stroke="rgba(191,226,198,0.12)" />
-            <XAxis
-              dataKey="name"
-              tick={{ fontSize: 10, fill: 'var(--app-primary-dark)' }}
-              axisLine={false}
-              tickLine={false}
-              interval={0}
-              angle={-30}
-              textAnchor="end"
-              height={60}
-            />
-            <YAxis
-              tick={{ fontSize: 11, fill: 'var(--app-primary-dark)' }}
-              axisLine={false}
-              tickLine={false}
-              tickFormatter={(v) => `₹${fmt(v)}`}
-            />
-            <Tooltip
-              contentStyle={{ borderRadius: 12, border: '1px solid rgba(191,226,198,0.2)', fontSize: 12 }}
-              formatter={(value, name) => {
-                if (name === 'price') return [fmtQtlPrice(value), 'Market Price']
-                if (name === 'msp') return [value ? fmtQtlPrice(value) : 'No MSP', 'MSP']
-                return [value, name]
-              }}
-            />
-            <Legend wrapperStyle={{ fontSize: 11 }} />
-            <Bar dataKey="price" name="Market Price" radius={[6, 6, 0, 0]} barSize={28}>
-              {comparison.map((entry) => (
-                <Cell
-                  key={entry.cropId}
-                  fill={entry.cropId === currentCropId ? 'var(--app-primary)' : 'var(--app-info)'}
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                  Transport Cost (₹, Required for Net)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={transportCost}
+                  onChange={(e) => setTransportCost(e.target.value)}
+                  placeholder="Enter total transport ₹ (e.g. 1800)"
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
                 />
-              ))}
-            </Bar>
-            <Bar dataKey="msp" name="MSP" radius={[6, 6, 0, 0]} fill="var(--app-violet)" barSize={28} opacity={0.6} />
-          </BarChart>
-        </ResponsiveContainer>
-      </GlassCard>
+              </div>
 
-      {/* Premium analysis table */}
-      <GlassCard className="overflow-hidden">
-        <div className="border-b border-[var(--app-border)] px-5 py-3">
-          <p className="text-sm font-bold text-ink">MSP Premium / Discount Analysis</p>
-        </div>
-        <div className="hidden border-b border-[var(--app-border)] bg-[var(--app-bg)] px-5 py-2 sm:grid sm:grid-cols-5 sm:gap-2">
-          {['Crop', 'Market Price (qtl/kg)', 'MSP (qtl/kg)', 'Premium', 'Status'].map((h) => (
-            <p key={h} className="text-[10px] font-bold uppercase tracking-wider text-ink-soft">{h}</p>
-          ))}
-        </div>
-        {comparison.map((c) => {
-          const isCurrent = c.cropId === currentCropId
-          return (
-            <div
-              key={c.cropId}
-              className={`grid grid-cols-2 gap-2 border-b border-[var(--app-border)]/50 px-5 py-2.5 sm:grid-cols-5 ${isCurrent ? 'bg-emerald/5' : ''}`}
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                  Commission % (Optional, Farmer-Entered)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="25"
+                  step="0.1"
+                  value={commissionPct}
+                  onChange={(e) => setCommissionPct(e.target.value)}
+                  placeholder="e.g. 2.0"
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                  Mandi / Market Fee % (Optional)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="25"
+                  step="0.1"
+                  value={marketFeePct}
+                  onChange={(e) => setMarketFeePct(e.target.value)}
+                  placeholder="e.g. 1.0"
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                  Loading / Weighing / Other Costs (₹)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={otherExpenses}
+                  onChange={(e) => setOtherExpenses(e.target.value)}
+                  placeholder="Optional extra ₹"
+                  className="mt-1 w-full rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+              </div>
+            </div>
+
+            {records.length > 0 && (
+              <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]/50 p-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-ink-soft">
+                  Optional Per-Mandi Transport Overrides (₹)
+                </p>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {records.slice(0, 6).map((r, idx) => (
+                    <div key={`${r.market}-${idx}`} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-medium text-ink">{r.market}</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder="Shared ₹"
+                        value={perMandiTransport[r.market] ?? ''}
+                        onChange={(e) =>
+                          setPerMandiTransport((prev) => ({ ...prev, [r.market]: e.target.value }))
+                        }
+                        className="w-28 rounded-lg border border-[var(--app-border)] bg-[var(--app-surface)] px-2 py-1 text-right text-xs text-ink"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {compareError && (
+              <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                {compareError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={comparing}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-forest to-emerald px-5 py-2.5 text-xs font-bold text-white shadow-sm disabled:opacity-60"
             >
-              <p className={`text-xs ${isCurrent ? 'font-bold text-agri' : 'font-medium text-ink'}`}>
-                {c.name} {isCurrent && '←'}
+              <Calculator className="h-4 w-4" />
+              {comparing ? 'Calculating Comparison…' : 'Compare Mandis & Net Realization'}
+            </button>
+          </form>
+
+          {compareResult && (
+            <div className="mt-6 space-y-4 border-t border-[var(--app-border)] pt-5">
+              <div className="rounded-xl border border-emerald/25 bg-emerald/5 px-4 py-3 text-xs text-ink">
+                <p className="font-bold text-agri">Comparison Disclosure</p>
+                <p className="mt-0.5 text-ink-soft">{compareResult.disclosure}</p>
+                {compareResult.highest_modal_mandi?.note && (
+                  <p className="mt-1 font-medium text-amber-800">{compareResult.highest_modal_mandi.note}</p>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[760px] text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--app-border)] text-[11px] uppercase tracking-wider text-ink-soft">
+                      <th className="py-2 pr-3">Mandi</th>
+                      <th className="py-2 pr-3 text-right">Modal Price</th>
+                      <th className="py-2 pr-3 text-right">Gross Estimate</th>
+                      <th className="py-2 pr-3 text-right">Entered Expenses</th>
+                      <th className="py-2 pr-3 text-right">Net Realization</th>
+                      <th className="py-2">Status / Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--app-border)]">
+                    {(compareResult.comparisons || []).map((row, idx) => (
+                      <tr key={`${row.market}-${idx}`} className="hover:bg-[var(--app-bg)]/60">
+                        <td className="py-2.5 pr-3">
+                          <p className="font-bold text-ink">{row.market}</p>
+                          <p className="text-[11px] text-ink-soft">
+                            {[row.district, row.state].filter(Boolean).join(', ')} · {row.arrival_date || 'N/A'}
+                          </p>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-semibold text-ink">
+                          {formatINR(row.modal_price)}/{row.price_unit}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right text-ink">
+                          {formatINR(row.gross_estimated_value)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right text-ink-soft">
+                          {formatINR(row.expenses?.total_known_expenses)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-bold text-agri">
+                          {formatINR(row.net_estimated_realization)}
+                        </td>
+                        <td className="py-2.5 text-[11px] text-ink-soft">
+                          {row.net_status === 'calculated' ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-agri">
+                              <CheckCircle2 className="h-3.5 w-3.5" /> Calculated ({row.quantity_source === 'actual_harvest_record' ? 'Harvest Record' : 'Entered Qty'})
+                            </span>
+                          ) : (
+                            <span className="text-amber-800">
+                              Needs: {(row.missing_for_net_calculation || []).join(', ')}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </GlassCard>
+      )}
+
+      {/* Section E: Genuine Market Timing, Selling Decision & Historical Trends */}
+      {activeTab === 'trends' && (
+        <div className="space-y-4">
+          {timingDecision && (
+            <GlassCard className="border border-emerald/25 p-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-forest px-2.5 py-0.5 text-[11px] font-bold uppercase text-white">
+                      {timingDecision.recommendation?.label}
+                    </span>
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                        timingDecision.evidence_quality?.code === 'strong_historical_evidence'
+                          ? 'border-emerald/30 bg-emerald/10 text-agri'
+                          : timingDecision.evidence_quality?.code === 'limited_historical_evidence'
+                            ? 'border-sky-200 bg-sky-50 text-sky-800'
+                            : 'border-amber-300 bg-amber-50 text-amber-900'
+                      }`}
+                    >
+                      {timingDecision.evidence_quality?.label}
+                    </span>
+                  </div>
+                  <h2 className="mt-2 font-display text-base font-bold text-ink">
+                    Selling Decision Intelligence — {selectedCommodity}
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-ink">
+                    {timingDecision.recommendation?.why_recommended}
+                  </p>
+                </div>
+                <div className="shrink-0 rounded-xl bg-[var(--app-bg)] p-3 text-xs">
+                  <p className="text-[10px] font-bold uppercase text-ink-soft">Evidence &amp; Coverage</p>
+                  <p className="mt-0.5 font-bold text-ink">
+                    {timingDecision.evidence_used?.observation_count ?? 0} observation(s) ·{' '}
+                    {timingDecision.evidence_used?.coverage_period?.distinct_dates ?? 0} date(s)
+                  </p>
+                  <p className="text-[11px] text-ink-soft">
+                    Volatility: {timingDecision.evidence_used?.volatility_label || 'insufficient_data'}
+                    {timingDecision.evidence_used?.volatility_pct != null ? ` (${timingDecision.evidence_used.volatility_pct}%)` : ''}
+                  </p>
+                </div>
+              </div>
+
+              {!isDailyUse && timingDecision.harvest_context?.allocation_matched && (
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+                  <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                    <p className="text-[10px] font-bold uppercase text-ink-soft">Harvest Readiness &amp; Unsold Stock</p>
+                    <p className="mt-1 font-bold text-ink">
+                      Unsold: {timingDecision.harvest_context.unsold_harvested_quintals ?? 0} q (of{' '}
+                      {timingDecision.harvest_context.actual_harvested_quintals ?? 0} q harvested)
+                    </p>
+                    <p className="text-[11px] text-ink-soft">{timingDecision.harvest_context.readiness_label || timingDecision.harvest_context.stock_status}</p>
+                  </div>
+                  <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                    <p className="text-[10px] font-bold uppercase text-ink-soft">Potential Unsold Market Reference</p>
+                    <p className="mt-1 font-bold text-amber-800">
+                      {timingDecision.financial_context?.estimated_potential_unsold_value_inr != null
+                        ? formatINR(timingDecision.financial_context.estimated_potential_unsold_value_inr)
+                        : 'Unavailable'}
+                    </p>
+                    <p className="text-[11px] text-ink-soft">Estimate only — not realized revenue</p>
+                  </div>
+                  <div className="rounded-xl bg-[var(--app-bg)] p-3">
+                    <p className="text-[10px] font-bold uppercase text-ink-soft">Actual Realized Sales vs Expenses</p>
+                    <p className="mt-1 font-bold text-emerald-700">
+                      Sales: {timingDecision.financial_context?.actual_realized_sales_revenue_inr != null
+                        ? formatINR(timingDecision.financial_context.actual_realized_sales_revenue_inr)
+                        : '₹0 (No recorded sale)'}
+                    </p>
+                    <p className="text-[11px] text-ink-soft">
+                      Expenses: {timingDecision.financial_context?.actual_recorded_expenses_inr != null
+                        ? formatINR(timingDecision.financial_context.actual_recorded_expenses_inr)
+                        : 'Not logged'}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-950">
+                <p className="font-bold">{timingDecision.recommendation?.no_guaranteed_outcome_notice}</p>
+                <ul className="mt-1 list-disc pl-4 text-[11px] space-y-0.5">
+                  {(timingDecision.recommendation?.important_risks || []).map((rk, idx) => (
+                    <li key={idx}>{rk}</li>
+                  ))}
+                </ul>
+              </div>
+            </GlassCard>
+          )}
+
+          <GlassCard className="p-5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-display text-base font-bold text-ink">
+                  Chronological Market Trends — {selectedCommodity}
+                </h2>
+                <p className="text-xs text-ink-soft">
+                  Shows observed historical quotes only. When date coverage is insufficient, no future price forecast is fabricated.
+                </p>
+              </div>
+              {trendData?.coverage_period && (
+                <span className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-1 text-xs font-semibold text-ink">
+                  {trendData.coverage_period.start_date} to {trendData.coverage_period.end_date} ({trendData.coverage_period.distinct_dates} day(s) · {trendData.observation_count ?? records.length} obs.)
+                </span>
+              )}
+            </div>
+
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+              <span className="font-bold">Observed Data Disclosure: </span>
+              {trendData?.correlation_disclaimer || trendData?.forecast_message || 'Insufficient historical data for a reliable price forecast.'}
+            </div>
+
+            {trendData?.missing_periods?.length > 0 && (
+              <p className="mt-2 text-[11px] text-amber-800">
+                Missing observation gaps detected: {trendData.missing_periods.map((g) => `${g.from_date} → ${g.to_date} (${g.gap_days}d gap)`).join(', ')}
               </p>
-              <p className="text-xs font-semibold text-ink">{fmtINR(c.price)}/qtl</p><p className="text-[10px] text-ink-soft">₹{(Number(c.price || 0) / 100).toFixed(2)}/kg</p>
-              <div><p className="text-xs text-ink-soft">{c.msp ? `${fmtINR(c.msp)}/qtl` : '—'}</p>{c.msp && <p className="text-[10px] text-ink-soft">₹{(Number(c.msp) / 100).toFixed(2)}/kg</p>}</div>
-              <p className={`text-xs font-semibold ${c.premium > 0 ? 'text-emerald-600' : c.premium < 0 ? 'text-red-500' : 'text-ink-soft'}`}>
-                {c.premium != null ? `${c.premium > 0 ? '+' : ''}${c.premium}%` : '—'}
-              </p>
+            )}
+
+            {!trendData?.history_available || !(trendData?.series?.length) ? (
+              <div className="mt-4 rounded-xl border border-dashed border-[var(--app-border)] p-6 text-center text-xs text-ink-soft">
+                No dated price series was returned by AGMARKNET for this filter combination.
+              </div>
+            ) : (
+              <div className="mt-5 space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-xs">
+                    <p className="text-ink-soft">Observed High</p>
+                    <p className="mt-1 text-base font-bold text-ink">{formatINR(trendData.historical_high)}/qtl</p>
+                  </div>
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-xs">
+                    <p className="text-ink-soft">Observed Low</p>
+                    <p className="mt-1 text-base font-bold text-ink">{formatINR(trendData.historical_low)}/qtl</p>
+                  </div>
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-xs">
+                    <p className="text-ink-soft">Observed Period Change</p>
+                    <p className="mt-1 text-base font-bold text-agri">
+                      {trendData.price_movement_pct != null ? `${trendData.price_movement_pct > 0 ? '+' : ''}${trendData.price_movement_pct}%` : 'Single-date snapshot'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-xs">
+                    <p className="text-ink-soft">Price Volatility (CoV)</p>
+                    <p className="mt-1 text-base font-bold text-ink">
+                      {trendData.volatility_pct != null ? `${trendData.volatility_pct}% (${trendData.volatility_label})` : 'Insufficient dates (<3)'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={trendData.series} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
+                      <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} />
+                      <Tooltip formatter={(val) => formatINR(val)} />
+                      <Area
+                        type="monotone"
+                        dataKey="avg_modal_price_quintal"
+                        name="Avg Modal (₹/qtl)"
+                        stroke="#10b981"
+                        fill="#10b981"
+                        fillOpacity={0.18}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
+          </GlassCard>
+        </div>
+      )}
+
+      {/* Section F: Market Watchlist */}
+      {activeTab === 'watchlist' && (
+        <GlassCard className="p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="font-display text-base font-bold text-ink">Market Price Watchlist</h2>
               <p className="text-xs text-ink-soft">
-                {c.premium == null ? 'No MSP' : c.premium > 0 ? '✅ Above MSP' : c.premium === 0 ? '⚖️ At MSP' : '⚠️ Below MSP'}
+                {watchlistNote || 'Target-price checks run inside your app whenever you refresh.'}
               </p>
             </div>
-          )
-        })}
-      </GlassCard>
+            {user && (
+              <button
+                type="button"
+                onClick={handleRefreshWatchlist}
+                disabled={watchlistLoading}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-forest to-emerald px-4 py-2 text-xs font-semibold text-white shadow-sm disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${watchlistLoading ? 'animate-spin' : ''}`} />
+                Check Target Prices Now
+              </button>
+            )}
+          </div>
 
-      {/* Diversification advice */}
-      <div className="flex items-start gap-2.5 rounded-2xl bg-[var(--app-bg)] px-4 py-3 text-xs text-ink/70">
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-ink-soft" />
-        <span>
-          <strong className="text-ink">Diversification Tip:</strong> Compare net returns (price × yield/acre)
-          rather than just price/quintal. High-value spices earn more per quintal but yield less per acre.
-          Consult your local KVK for district-specific crop economics.
-        </span>
-      </div>
+          {!user || isDailyUse ? (
+            <div className="mt-4 rounded-xl border border-dashed border-[var(--app-border)] p-5 text-center text-xs text-ink-soft">
+              {isDailyUse
+                ? 'Personal price watchlists require My Farm mode to keep your farm targets private.'
+                : 'Please sign in to save crops and target prices to your account watchlist.'}
+            </div>
+          ) : (
+            <>
+              <form onSubmit={handleAddToWatchlist} className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <input
+                  type="text"
+                  value={watchMarketFilter}
+                  onChange={(e) => setWatchMarketFilter(e.target.value)}
+                  placeholder="Optional mandi name"
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  step="0.01"
+                  value={watchTargetPrice}
+                  onChange={(e) => setWatchTargetPrice(e.target.value)}
+                  placeholder={`Target ₹/${displayUnit}`}
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+                <input
+                  type="text"
+                  value={watchNotesInput}
+                  onChange={(e) => setWatchNotesInput(e.target.value)}
+                  placeholder="Optional note (e.g. Grade A lot)"
+                  className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] px-3 py-2 text-xs text-ink"
+                />
+                <button
+                  type="submit"
+                  disabled={watchlistLoading}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald/30 bg-emerald/10 px-4 py-2 text-xs font-bold text-agri hover:bg-emerald/15"
+                >
+                  <BookmarkPlus className="h-4 w-4" /> Save {selectedCommodity} Watch
+                </button>
+              </form>
+
+              {watchMsg && (
+                <p className="mt-3 text-xs font-semibold text-agri">{watchMsg}</p>
+              )}
+
+              {watchlist.length === 0 ? (
+                <div className="mt-4 rounded-xl border border-dashed border-[var(--app-border)] p-5 text-center text-xs text-ink-soft">
+                  Your Market Watchlist is empty. Save {selectedCommodity} above to compare live modal prices against your target selling rate.
+                </div>
+              ) : (
+                <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {watchlist.map((item) => {
+                    const evalInfo = item.live_evaluation
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex flex-col justify-between gap-3 rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-4 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <p className="font-bold text-ink">
+                              {item.commodity}{item.variety ? ` (${item.variety})` : ''}
+                            </p>
+                            <p className="text-[11px] text-ink-soft">
+                              {[item.market, item.district, item.state].filter(Boolean).join(' · ') || 'Nationwide scope'}
+                            </p>
+                            {item.target_price != null && (
+                              <p className="mt-1 font-semibold text-agri">
+                                Target: {formatINR(item.target_price)} / {item.unit}
+                              </p>
+                            )}
+                            {item.notes && <p className="mt-1 text-[11px] text-ink-soft">{item.notes}</p>}
+                            <p className="mt-1 text-[10px] text-ink-soft">
+                              Updated: {item.updated_at || item.created_at || 'Saved'}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWatchlist(item.id)}
+                            aria-label="Remove watchlist item"
+                            className="rounded-lg border border-red-200 p-1.5 text-red-600 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        {evalInfo && (
+                          <div className="rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)]/60 px-3 py-2 text-[11px]">
+                            {evalInfo.latest_modal_price != null ? (
+                              <div className="flex items-center justify-between gap-2">
+                                <span>
+                                  Latest: <strong>{formatINR(evalInfo.latest_modal_price)}/{evalInfo.unit}</strong> at {evalInfo.latest_market} ({evalInfo.latest_arrival_date || 'Recent'})
+                                </span>
+                                {evalInfo.target_price_reached != null && (
+                                  <span
+                                    className={`font-bold ${evalInfo.target_price_reached ? 'text-agri' : 'text-amber-700'}`}
+                                  >
+                                    {evalInfo.target_price_reached
+                                      ? 'Target Reached'
+                                      : `${formatINR(evalInfo.delta_from_target)} vs target`}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-amber-800">{evalInfo.message || 'No current matching quote.'}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </GlassCard>
+      )}
     </div>
   )
 }
