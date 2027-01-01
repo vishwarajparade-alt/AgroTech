@@ -45,9 +45,9 @@ function CropSwitcher({ crops, activeCropId, onSelect, isOpen, onClose }) {
     () =>
       crops.filter(
         (c) =>
-          c.name.toLowerCase().includes(search.toLowerCase()) ||
-          c.id.toLowerCase().includes(search.toLowerCase()) ||
-          (c.local_names || '').toLowerCase().includes(search.toLowerCase())
+          String(c?.name || '').toLowerCase().includes(search.toLowerCase()) ||
+          String(c?.id || '').toLowerCase().includes(search.toLowerCase()) ||
+          String(c?.local_names || '').toLowerCase().includes(search.toLowerCase())
       ),
     [crops, search]
   )
@@ -135,11 +135,14 @@ export default function MarketTimingPage() {
         let match = null
         if (cropName) {
           const norm = cropName.toLowerCase().replace(/[^a-z]/g, '')
-          match = items.find((c) => c.name.toLowerCase().replace(/[^a-z]/g, '') === norm)
+          match = items.find((c) => String(c?.name || '').toLowerCase().replace(/[^a-z]/g, '') === norm)
         }
-        setSelectedCrop(match || items.find((c) => c.id === 'soybean') || items[0])
+        setSelectedCrop(match || items.find((c) => c.id === 'soybean') || items[0] || { id: 'soybean', name: 'Soybean' })
       })
-      .catch(() => setErrorMsg('Could not load crop catalog.'))
+      .catch(() => {
+        setErrorMsg('Could not load full crop catalog from server.')
+        setSelectedCrop((prev) => prev || { id: 'soybean', name: 'Soybean' })
+      })
   }, [user?.currentCrop, isDailyUse])
 
   const loadDecision = useCallback(async () => {
@@ -199,7 +202,7 @@ export default function MarketTimingPage() {
           </button>
           <button
             type="button"
-            onClick={() => navigate('/market')}
+            onClick={() => navigate('/market-analysis')}
             className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-forest to-emerald px-3.5 py-2 text-xs font-semibold text-white"
           >
             Full Market Workbench <ArrowRight className="h-3.5 w-3.5" />

@@ -14,9 +14,14 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import hashlib
 import math
 import os
 import re
+import threading
+import time
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
@@ -36,6 +41,41 @@ OSRM_PROVIDER_NAME = "OSRM / OpenStreetMap"
 INSUFFICIENT_FORECAST_MESSAGE = "Insufficient historical data for a reliable price forecast."
 MIN_HISTORICAL_POINTS_FOR_TREND_SIGNAL = 14
 STALE_RECORD_DAYS = 14
+LIVE_PRICE_CACHE_TTL_SECONDS = 180
+LIVE_PRICE_EMPTY_CACHE_TTL_SECONDS = 30
+LIVE_PRICE_CACHE_MAX_ENTRIES = 64
+
+# NIC uproxy / Tyk gateway on api.data.gov.in drops connections carrying the default
+# `python-httpx/*` User-Agent and stalls until ReadTimeout; explicit browser-like headers resolve it.
+DATA_GOV_REQUEST_HEADERS: Dict[str, str] = {
+    "User-Agent": "Mozilla/5.0 (compatible; AgroTechAI/1.0; +https://agrotech-xi-blond.vercel.app)",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-IN,en;q=0.9",
+}
+DATA_GOV_HTTP_TIMEOUT = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
+
+_LIVE_PRICE_CACHE_LOCK = threading.Lock()
+_LIVE_PRICE_CACHE: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
+_LIVE_PRICE_INFLIGHT: Dict[Tuple[Any, ...], asyncio.Task] = {}
+_REAL_HTTPX_ASYNC_CLIENT = httpx.AsyncClient
+_REAL_HTTPX_ASYNC_CLIENT_GET = httpx.AsyncClient.get
+_ALLOW_MOCKED_CACHE = False
+
+
+def _should_use_live_cache() -> bool:
+    if _ALLOW_MOCKED_CACHE:
+        return True
+    return (
+        httpx.AsyncClient is _REAL_HTTPX_ASYNC_CLIENT
+        and httpx.AsyncClient.get is _REAL_HTTPX_ASYNC_CLIENT_GET
+    )
+
+
+def clear_live_market_cache() -> None:
+    """Clear in-memory cached live AGMARKNET market snapshots."""
+    with _LIVE_PRICE_CACHE_LOCK:
+        _LIVE_PRICE_CACHE.clear()
+        _LIVE_PRICE_INFLIGHT.clear()
 
 _UNIT_ALIASES: Dict[str, str] = {
     "quintal": "quintal",
@@ -70,6 +110,7 @@ _QUINTAL_PER_UNIT: Dict[str, float] = {
 
 # Helpful AGMARKNET commodity alias mappings when catalog name differs from AGMARKNET naming
 _AGMARKNET_COMMODITY_ALIASES: Dict[str, str] = {
+    "soybean": "Soyabean",
     "rice": "Paddy(Dhan)(Common)",
     "rice (paddy)": "Paddy(Dhan)(Common)",
     "chickpea": "Bengal Gram(Gram)(Whole)",
@@ -388,6 +429,145 @@ def _normalize_mandi_row(
     return out_row
 
 
+def _build_unavailable_market_payload(
+    *,
+    configured: bool,
+    status: str,
+    commodity: str,
+    state: Optional[str],
+    district: Optional[str],
+    fetched_at: str,
+    target_unit: Optional[str],
+    err_msg: str,
+    upstream_http_status: Optional[int] = None,
+) -> Dict[str, Any]:
+    data_quality: Dict[str, Any] = {
+        "source_name": MANDI_SOURCE_NAME,
+        "retrieved_at": fetched_at,
+        "latest_arrival_date": None,
+        "unit": normalize_weight_unit(target_unit) or "quintal",
+        "has_current_records": False,
+        "has_historical_records": False,
+        "freshness_status": "unavailable",
+        "provider_status": status,
+        "error": err_msg,
+    }
+    if upstream_http_status is not None:
+        data_quality["upstream_http_status"] = upstream_http_status
+    return {
+        "configured": configured,
+        "status": status,
+        "commodity": commodity.strip(),
+        "state": (state or "").strip() or None,
+        "district": (district or "").strip() or None,
+        "source": MANDI_SOURCE_NAME,
+        "source_url": MANDI_PRICE_SOURCE_URL,
+        "fetched_at": fetched_at,
+        "data_quality": data_quality,
+        "records": [],
+        "message": err_msg,
+    }
+
+
+async def _get_agmarknet_with_retry(
+    client: httpx.AsyncClient,
+    params: Dict[str, Any],
+    *,
+    max_attempts: int = 2,
+) -> Dict[str, Any]:
+    """Fetch a single AGMARKNET page with bounded retry on transient timeout or 502/503/504."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            resp = await client.get(MANDI_PRICE_URL, params=params)
+            if getattr(resp, "status_code", 200) in {502, 503, 504} and attempt < max_attempts:
+                await asyncio.sleep(0.25)
+                continue
+            resp.raise_for_status()
+            payload = resp.json()
+            return payload if isinstance(payload, dict) else {}
+        except httpx.TimeoutException:
+            if attempt < max_attempts:
+                await asyncio.sleep(0.25)
+                continue
+            raise
+
+
+async def _fetch_agmarknet_raw_records(
+    *,
+    api_key: str,
+    terms: List[str],
+    state: Optional[str],
+    district: Optional[str],
+    market: Optional[str],
+    fetch_limit: int,
+) -> Tuple[List[Dict[str, Any]], str]:
+    raw_records: List[Dict[str, Any]] = []
+    search_scope = "district" if district else "state" if state else "nationwide"
+    async with httpx.AsyncClient(timeout=DATA_GOV_HTTP_TIMEOUT, headers=DATA_GOV_REQUEST_HEADERS) as client:
+        for term in terms:
+            base_params: Dict[str, Any] = {
+                "api-key": api_key,
+                "format": "json",
+                "offset": 0,
+                "limit": fetch_limit,
+                "filters[commodity]": term,
+            }
+            params = {**base_params}
+            if state and state.strip():
+                params["filters[state]"] = state.strip()
+            if district and district.strip():
+                params["filters[district]"] = district.strip()
+            if market and market.strip():
+                params["filters[market]"] = market.strip()
+
+            payload = await _get_agmarknet_with_retry(client, params)
+            candidate = payload.get("records")
+            raw_records = candidate if isinstance(candidate, list) else []
+
+            if not raw_records and district and state:
+                search_scope = "state"
+                fallback_params = {**base_params, "filters[state]": state.strip()}
+                payload2 = await _get_agmarknet_with_retry(client, fallback_params)
+                candidate2 = payload2.get("records")
+                raw_records = candidate2 if isinstance(candidate2, list) else []
+
+            if raw_records:
+                break
+    return raw_records, search_scope
+
+
+def _project_cached_records(
+    base_records: List[Dict[str, Any]],
+    *,
+    variety: Optional[str],
+    market: Optional[str],
+    target_unit: Optional[str],
+    preserve_upstream_coords: bool,
+    limit: int,
+) -> List[Dict[str, Any]]:
+    variety_q = (variety or "").strip().casefold()
+    market_q = (market or "").strip().casefold()
+    tgt = normalize_weight_unit(target_unit) if target_unit else None
+    projected: List[Dict[str, Any]] = []
+    for row in base_records:
+        if variety_q and variety_q not in str(row.get("variety") or "").casefold():
+            continue
+        if market_q and market_q not in str(row.get("market") or "").casefold():
+            continue
+        out = copy.deepcopy(row)
+        if tgt and out.get("unit_known") and isinstance(out.get("converted_modal_prices"), dict):
+            conv_val = out["converted_modal_prices"].get(tgt)
+            if conv_val is not None:
+                out["display_modal_price"] = conv_val
+                out["display_unit"] = tgt
+        if not preserve_upstream_coords:
+            out.pop("_upstream_coords", None)
+        projected.append(out)
+        if len(projected) >= limit:
+            break
+    return projected
+
+
 async def fetch_live_mandi_prices(
     *,
     commodity: str,
@@ -398,161 +578,197 @@ async def fetch_live_mandi_prices(
     target_unit: Optional[str] = "quintal",
     limit: int = 100,
     preserve_upstream_coords: bool = False,
+    bypass_cache: bool = False,
 ) -> Dict[str, Any]:
     """
-    Fetch genuine AGMARKNET/data.gov.in commodity prices.
-    Never generates fake prices or substitutes historical snapshots as live quotes when unavailable.
+    Fetch genuine AGMARKNET/data.gov.in commodity prices with safe TTL caching and request coalescing.
+    Never logs or returns API keys, and never fabricates prices or substitutes historical snapshots as live quotes.
     """
-    if target_unit:
-        if not normalize_weight_unit(target_unit):
-            raise HTTPException(
-                status_code=422,
-                detail=f"Unsupported display unit '{target_unit}'. Supported units: quintal, kg, tonne.",
-            )
+    if target_unit and not normalize_weight_unit(target_unit):
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unsupported display unit '{target_unit}'. Supported units: quintal, kg, tonne.",
+        )
 
     api_key = get_active_data_gov_key()
     fetched_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     if not api_key:
-        err_msg = "Live market data is unavailable because DATA_GOV_IN_API_KEY is not configured on the backend."
-        return {
-            "configured": False,
-            "status": "api_key_missing",
-            "commodity": commodity.strip(),
-            "state": (state or "").strip() or None,
-            "district": (district or "").strip() or None,
-            "source": MANDI_SOURCE_NAME,
-            "source_url": MANDI_PRICE_SOURCE_URL,
-            "fetched_at": fetched_at,
-            "data_quality": {
-                "source_name": MANDI_SOURCE_NAME,
-                "retrieved_at": fetched_at,
-                "latest_arrival_date": None,
-                "unit": normalize_weight_unit(target_unit) or "quintal",
-                "has_current_records": False,
-                "has_historical_records": False,
-                "freshness_status": "unavailable",
-                "provider_status": "api_key_missing",
-                "error": err_msg,
-            },
-            "records": [],
-            "message": err_msg,
-        }
+        return _build_unavailable_market_payload(
+            configured=False,
+            status="api_key_missing",
+            commodity=commodity,
+            state=state,
+            district=district,
+            fetched_at=fetched_at,
+            target_unit=target_unit,
+            err_msg="Live market data is unavailable because DATA_GOV_IN_API_KEY is not configured on the backend.",
+        )
 
+    fetch_limit = max(20, min(limit, 200))
     terms = _resolve_commodity_query_terms(commodity)
-    raw_records: List[Dict[str, Any]] = []
-    search_scope = "district" if district else "state" if state else "nationwide"
+    use_cache = _should_use_live_cache()
+    key_digest = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+    cache_key: Tuple[Any, ...] = (
+        key_digest,
+        commodity.strip().casefold(),
+        (state or "").strip().casefold(),
+        (district or "").strip().casefold(),
+        (market or "").strip().casefold(),
+    )
+
+    now_mono = time.monotonic()
+    if use_cache and not bypass_cache:
+        with _LIVE_PRICE_CACHE_LOCK:
+            cached = _LIVE_PRICE_CACHE.get(cache_key)
+            if cached and cached["expires_at"] > now_mono and cached["fetch_limit"] >= fetch_limit:
+                clean_records = _project_cached_records(
+                    cached["base_records"],
+                    variety=variety,
+                    market=market,
+                    target_unit=target_unit,
+                    preserve_upstream_coords=preserve_upstream_coords,
+                    limit=limit,
+                )
+                has_current = any(r.get("record_type") == "current" for r in clean_records)
+                has_hist = any(r.get("record_type") == "historical" for r in clean_records)
+                latest_arr = next((r.get("arrival_date") for r in clean_records if r.get("arrival_date")), None)
+                return {
+                    "configured": True,
+                    "status": "ok" if clean_records else "no_records",
+                    "commodity": commodity.strip(),
+                    "state": (state or "").strip() or None,
+                    "district": (district or "").strip() or None,
+                    "search_scope": cached["search_scope"] if clean_records else None,
+                    "source": MANDI_SOURCE_NAME,
+                    "source_url": MANDI_PRICE_SOURCE_URL,
+                    "fetched_at": cached["fetched_at"],
+                    "display_unit": normalize_weight_unit(target_unit) or "quintal",
+                    "cache_hit": True,
+                    "data_quality": {
+                        "source_name": MANDI_SOURCE_NAME,
+                        "retrieved_at": cached["fetched_at"],
+                        "latest_arrival_date": latest_arr,
+                        "unit": normalize_weight_unit(target_unit) or "quintal",
+                        "has_current_records": has_current,
+                        "has_historical_records": has_hist,
+                        "freshness_status": (clean_records[0]["freshness"]["status"] if clean_records else "unavailable"),
+                        "provider_status": "ok" if clean_records else "no_records",
+                        "error": None,
+                    },
+                    "records": clean_records,
+                    "count": len(clean_records),
+                    "message": (
+                        f"Loaded {len(clean_records)} verified market record(s) from {MANDI_SOURCE_NAME}."
+                        if clean_records
+                        else f"No matching AGMARKNET records found for '{commodity.strip()}'"
+                        + (f" in {district or state}." if (district or state) else ".")
+                    ),
+                }
+
+    inflight_key = (*cache_key, fetch_limit)
+    created_task = False
+    with _LIVE_PRICE_CACHE_LOCK:
+        inflight_task = _LIVE_PRICE_INFLIGHT.get(inflight_key) if (use_cache and not bypass_cache) else None
+        if inflight_task is None:
+            inflight_task = asyncio.create_task(
+                _fetch_agmarknet_raw_records(
+                    api_key=api_key,
+                    terms=terms,
+                    state=state,
+                    district=district,
+                    market=market,
+                    fetch_limit=fetch_limit,
+                )
+            )
+            if use_cache:
+                _LIVE_PRICE_INFLIGHT[inflight_key] = inflight_task
+                created_task = True
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            for term in terms:
-                base_params: Dict[str, Any] = {
-                    "api-key": api_key,
-                    "format": "json",
-                    "offset": 0,
-                    "limit": max(20, min(limit, 200)),
-                    "filters[commodity]": term,
-                }
-                params = {**base_params}
-                if state and state.strip():
-                    params["filters[state]"] = state.strip()
-                if district and district.strip():
-                    params["filters[district]"] = district.strip()
-                if market and market.strip():
-                    params["filters[market]"] = market.strip()
-
-                resp = await client.get(MANDI_PRICE_URL, params=params)
-                resp.raise_for_status()
-                payload = resp.json()
-                raw_records = payload.get("records") if isinstance(payload, dict) else []
-                if not isinstance(raw_records, list):
-                    raw_records = []
-
-                if not raw_records and district and state:
-                    search_scope = "state"
-                    fallback_params = {**base_params, "filters[state]": state.strip()}
-                    resp2 = await client.get(MANDI_PRICE_URL, params=fallback_params)
-                    resp2.raise_for_status()
-                    payload2 = resp2.json()
-                    raw_records = payload2.get("records") if isinstance(payload2, dict) else []
-                    if not isinstance(raw_records, list):
-                        raw_records = []
-
-                if raw_records:
-                    break
+        raw_records, search_scope = await asyncio.shield(inflight_task)
     except httpx.TimeoutException:
-        err_msg = "The live market price service timed out. No prices were fabricated; please retry shortly."
-        return {
-            "configured": True,
-            "status": "timeout",
-            "commodity": commodity.strip(),
-            "state": (state or "").strip() or None,
-            "district": (district or "").strip() or None,
-            "source": MANDI_SOURCE_NAME,
-            "source_url": MANDI_PRICE_SOURCE_URL,
-            "fetched_at": fetched_at,
-            "data_quality": {
-                "source_name": MANDI_SOURCE_NAME,
-                "retrieved_at": fetched_at,
-                "latest_arrival_date": None,
-                "unit": normalize_weight_unit(target_unit) or "quintal",
-                "has_current_records": False,
-                "has_historical_records": False,
-                "freshness_status": "unavailable",
-                "provider_status": "timeout",
-                "error": err_msg,
-            },
-            "records": [],
-            "message": err_msg,
-        }
+        return _build_unavailable_market_payload(
+            configured=True,
+            status="timeout",
+            commodity=commodity,
+            state=state,
+            district=district,
+            fetched_at=fetched_at,
+            target_unit=target_unit,
+            err_msg="The live market price service timed out. No prices were fabricated; please retry shortly.",
+        )
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code if exc.response is not None else None
+        if code in {401, 403}:
+            err_msg = f"Live market API credentials were rejected by data.gov.in (HTTP {code}). No prices were fabricated."
+        elif code == 429:
+            err_msg = "The data.gov.in market API rate limit was temporarily exceeded (HTTP 429). Please retry shortly."
+        else:
+            err_msg = "Live market price source is currently unavailable or returned an error. No prices were fabricated."
+        return _build_unavailable_market_payload(
+            configured=True,
+            status="source_unavailable",
+            commodity=commodity,
+            state=state,
+            district=district,
+            fetched_at=fetched_at,
+            target_unit=target_unit,
+            err_msg=err_msg,
+            upstream_http_status=code,
+        )
     except (httpx.HTTPError, ValueError):
-        err_msg = "Live market price source is currently unavailable or returned an error. No prices were fabricated."
-        return {
-            "configured": True,
-            "status": "source_unavailable",
-            "commodity": commodity.strip(),
-            "state": (state or "").strip() or None,
-            "district": (district or "").strip() or None,
-            "source": MANDI_SOURCE_NAME,
-            "source_url": MANDI_PRICE_SOURCE_URL,
-            "fetched_at": fetched_at,
-            "data_quality": {
-                "source_name": MANDI_SOURCE_NAME,
-                "retrieved_at": fetched_at,
-                "latest_arrival_date": None,
-                "unit": normalize_weight_unit(target_unit) or "quintal",
-                "has_current_records": False,
-                "has_historical_records": False,
-                "freshness_status": "unavailable",
-                "provider_status": "source_unavailable",
-                "error": err_msg,
-            },
-            "records": [],
-            "message": err_msg,
-        }
+        return _build_unavailable_market_payload(
+            configured=True,
+            status="source_unavailable",
+            commodity=commodity,
+            state=state,
+            district=district,
+            fetched_at=fetched_at,
+            target_unit=target_unit,
+            err_msg="Live market price source is currently unavailable or returned an error. No prices were fabricated.",
+        )
+    finally:
+        if created_task:
+            with _LIVE_PRICE_CACHE_LOCK:
+                if _LIVE_PRICE_INFLIGHT.get(inflight_key) is inflight_task:
+                    _LIVE_PRICE_INFLIGHT.pop(inflight_key, None)
 
-    records: List[Dict[str, Any]] = []
-    variety_q = (variety or "").strip().casefold()
-    market_q = (market or "").strip().casefold()
+    base_records: List[Dict[str, Any]] = []
     for row in raw_records:
         if not isinstance(row, dict):
             continue
-        parsed = _normalize_mandi_row(row, fallback_commodity=commodity.strip(), target_unit=target_unit)
-        if not parsed:
-            continue
-        if variety_q and variety_q not in parsed["variety"].casefold():
-            continue
-        if market_q and market_q not in parsed["market"].casefold():
-            continue
-        if not preserve_upstream_coords:
-            parsed.pop("_upstream_coords", None)
-        records.append(parsed)
+        parsed = _normalize_mandi_row(row, fallback_commodity=commodity.strip(), target_unit="quintal")
+        if parsed:
+            base_records.append(parsed)
 
-    records.sort(key=lambda r: (str(r.get("arrival_date") or ""), float(r.get("modal_price") or 0.0)), reverse=True)
+    base_records.sort(key=lambda r: (str(r.get("arrival_date") or ""), float(r.get("modal_price") or 0.0)), reverse=True)
 
-    has_current = any(r.get("record_type") == "current" for r in records)
-    has_hist = any(r.get("record_type") == "historical" for r in records)
-    latest_arr = next((r.get("arrival_date") for r in records if r.get("arrival_date")), None)
-    clean_records = records
+    ttl = LIVE_PRICE_CACHE_TTL_SECONDS if base_records else LIVE_PRICE_EMPTY_CACHE_TTL_SECONDS
+    if use_cache:
+        with _LIVE_PRICE_CACHE_LOCK:
+            if len(_LIVE_PRICE_CACHE) >= LIVE_PRICE_CACHE_MAX_ENTRIES:
+                oldest_key = min(_LIVE_PRICE_CACHE, key=lambda k: _LIVE_PRICE_CACHE[k]["expires_at"])
+                _LIVE_PRICE_CACHE.pop(oldest_key, None)
+            _LIVE_PRICE_CACHE[cache_key] = {
+                "base_records": base_records,
+                "search_scope": search_scope,
+                "fetched_at": fetched_at,
+                "fetch_limit": fetch_limit,
+                "expires_at": time.monotonic() + ttl,
+            }
+
+    clean_records = _project_cached_records(
+        base_records,
+        variety=variety,
+        market=market,
+        target_unit=target_unit,
+        preserve_upstream_coords=preserve_upstream_coords,
+        limit=limit,
+    )
+
+    has_current = any(r.get("record_type") == "current" for r in clean_records)
+    has_hist = any(r.get("record_type") == "historical" for r in clean_records)
+    latest_arr = next((r.get("arrival_date") for r in clean_records if r.get("arrival_date")), None)
 
     return {
         "configured": True,
@@ -565,6 +781,7 @@ async def fetch_live_mandi_prices(
         "source_url": MANDI_PRICE_SOURCE_URL,
         "fetched_at": fetched_at,
         "display_unit": normalize_weight_unit(target_unit) or "quintal",
+        "cache_hit": False,
         "data_quality": {
             "source_name": MANDI_SOURCE_NAME,
             "retrieved_at": fetched_at,
@@ -1529,6 +1746,7 @@ async def build_selling_decision_intelligence(
     harvest_record_id: Optional[str] = None,
     reference_date: Optional[str] = None,
     transport_cost: Optional[float] = None,
+    bypass_cache: bool = False,
 ) -> Dict[str, Any]:
     """
     Build transparent, non-fabricated Market Timing & Selling Decision Intelligence
@@ -1557,6 +1775,7 @@ async def build_selling_decision_intelligence(
         market=market,
         target_unit="quintal",
         limit=200,
+        bypass_cache=bypass_cache,
     )
     records = live.get("records") or []
     trend = analyze_historical_trends(

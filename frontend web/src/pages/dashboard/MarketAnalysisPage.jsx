@@ -144,6 +144,7 @@ export default function MarketAnalysisPage() {
         setWatchlist([])
         setFarmOverview(null)
         setSelectedHarvestId('')
+        setCompareResult(null)
       }
       try {
         const [cropsRes, harvestRes, watchRes, overviewRes] = await Promise.allSettled([
@@ -195,7 +196,7 @@ export default function MarketAnalysisPage() {
     setLoadError('')
     setCompareResult(null)
     try {
-      const [pricesRes, mandisRes, trendsRes, decisionRes] = await Promise.all([
+      const [pricesRes, mandisRes, trendsRes, decisionRes] = await Promise.allSettled([
         fetchMarketPrices({
           commodity: commodityName,
           variety: selectedVariety || null,
@@ -228,12 +229,17 @@ export default function MarketAnalysisPage() {
           harvestRecordId: !isDailyUse ? (selectedHarvestId || null) : null,
           transportCost: transportCost !== '' ? Number(transportCost) : null,
           mode: appMode,
-        }).catch(() => null),
+        }),
       ])
-      setPriceData(pricesRes)
-      setMandiData(mandisRes)
-      setTrendData(trendsRes)
-      setTimingDecision(decisionRes)
+      setPriceData(pricesRes.status === 'fulfilled' ? pricesRes.value : null)
+      setMandiData(mandisRes.status === 'fulfilled' ? mandisRes.value : null)
+      setTrendData(trendsRes.status === 'fulfilled' ? trendsRes.value : null)
+      setTimingDecision(decisionRes.status === 'fulfilled' ? decisionRes.value : null)
+
+      const firstErr = [pricesRes, mandisRes, trendsRes].find((r) => r.status === 'rejected')?.reason
+      if (firstErr) {
+        setLoadError(firstErr?.response?.data?.detail || firstErr?.message || 'Unable to load some live market intelligence sections right now.')
+      }
     } catch (err) {
       setLoadError(err?.response?.data?.detail || err?.message || 'Unable to load market intelligence right now.')
     } finally {
@@ -770,43 +776,45 @@ export default function MarketAnalysisPage() {
                 <table className="w-full min-w-[720px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-[var(--app-border)] text-[11px] uppercase tracking-wider text-ink-soft">
+                      <th className="py-2 pr-3">Crop / Variety</th>
                       <th className="py-2 pr-3">Mandi / District</th>
-                      <th className="py-2 pr-3">Variety &amp; Grade</th>
-                      <th className="py-2 pr-3">Arrival Date</th>
+                      <th className="py-2 pr-3">Market Date &amp; Freshness</th>
                       <th className="py-2 pr-3 text-right">Min</th>
                       <th className="py-2 pr-3 text-right">Max</th>
                       <th className="py-2 pr-3 text-right">Modal ({displayUnit})</th>
-                      <th className="py-2 text-right">Source Quote</th>
+                      <th className="py-2 text-right">Source &amp; Quote</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--app-border)]">
                     {records.map((r, idx) => {
                       const minConverted = convertPriceClient(r.min_price, r.source_unit, displayUnit)
                       const maxConverted = convertPriceClient(r.max_price, r.source_unit, displayUnit)
+                      const isHist = r.record_type === 'historical' || r.freshness?.is_stale
                       return (
                         <tr key={`${r.market}-${r.variety}-${r.arrival_date}-${idx}`} className="hover:bg-[var(--app-bg)]/60">
+                          <td className="py-2.5 pr-3">
+                            <p className="font-bold text-ink">{r.commodity || selectedCommodity}</p>
+                            <p className="text-[11px] text-ink-soft">
+                              {r.variety || 'Standard'}{r.grade ? ` · ${r.grade}` : ''}
+                            </p>
+                          </td>
                           <td className="py-2.5 pr-3">
                             <p className="font-bold text-ink">{r.market || 'Unknown Mandi'}</p>
                             <p className="text-[11px] text-ink-soft">
                               {[r.district, r.state].filter(Boolean).join(', ')}
                             </p>
                           </td>
-                          <td className="py-2.5 pr-3 text-ink-soft">
-                            {r.variety || 'Standard'}{r.grade ? ` · ${r.grade}` : ''}
-                          </td>
                           <td className="py-2.5 pr-3">
-                            <p className="font-medium text-ink">{r.arrival_date || 'N/A'}</p>
+                            <p className="font-medium text-ink">{r.arrival_date || 'Date Unavailable'}</p>
                             <div className="mt-0.5 flex flex-wrap items-center gap-1">
                               <FreshnessBadge freshness={r.freshness} />
-                              {r.record_type && (
-                                <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                                  r.record_type === 'historical'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-emerald/10 text-agri'
-                                }`}>
-                                  {r.record_type}
-                                </span>
-                              )}
+                              <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                isHist
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald/10 text-agri'
+                              }`}>
+                                {isHist ? 'Historical / Stale' : 'Live'}
+                              </span>
                             </div>
                           </td>
                           <td className="py-2.5 pr-3 text-right text-ink-soft">{formatINR(minConverted)}</td>
@@ -820,7 +828,8 @@ export default function MarketAnalysisPage() {
                             )}
                           </td>
                           <td className="py-2.5 text-right text-[11px] text-ink-soft">
-                            {formatINR(r.modal_price)}/{r.source_unit}
+                            <p className="font-medium text-ink">{formatINR(r.modal_price)}/{r.source_unit}</p>
+                            <p className="text-[10px] text-ink-soft">{r.source || priceData?.source || 'AGMARKNET / data.gov.in'}</p>
                           </td>
                         </tr>
                       )
@@ -862,24 +871,36 @@ export default function MarketAnalysisPage() {
               <p className="mt-3 text-xs text-ink-soft">{mandiData?.message || 'No regional mandis returned for the current scope.'}</p>
             ) : (
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {mandisList.slice(0, 9).map((m, idx) => (
-                  <div key={`${m.market}-${idx}`} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-xs">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="font-bold text-ink">{m.market}</p>
-                        <p className="text-[11px] text-ink-soft">{[m.district, m.state].filter(Boolean).join(', ')}</p>
+                {mandisList.slice(0, 9).map((m, idx) => {
+                  const isHist = m.record_type === 'historical' || m.freshness?.is_stale
+                  return (
+                    <div key={`${m.market}-${idx}`} className="rounded-xl border border-[var(--app-border)] bg-[var(--app-surface)] p-3 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-ink">{m.market}</p>
+                          <p className="text-[11px] text-ink-soft">
+                            {m.commodity || selectedCommodity} · {[m.district, m.state].filter(Boolean).join(', ')}
+                          </p>
+                        </div>
+                        <span className="rounded-lg bg-emerald/10 px-2 py-0.5 font-bold text-agri">
+                          {formatINR(m.display_modal_price)}{unitSuffix}
+                        </span>
                       </div>
-                      <span className="rounded-lg bg-emerald/10 px-2 py-0.5 font-bold text-agri">
-                        {formatINR(m.display_modal_price)}{unitSuffix}
-                      </span>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className={`rounded px-1.5 py-0.5 font-bold uppercase ${isHist ? 'bg-amber-100 text-amber-800' : 'bg-emerald/10 text-agri'}`}>
+                          {isHist ? 'Historical / Stale' : 'Live'}
+                        </span>
+                        <span className="text-ink-soft">Date: {m.arrival_date || 'N/A'}</span>
+                        <span className="text-ink-soft">· {m.source || 'AGMARKNET / data.gov.in'}</span>
+                      </div>
+                      <p className="mt-1.5 text-[11px] text-ink-soft">
+                        {m.distance_available
+                          ? `Straight-line ~${m.distance_km} km (not road)`
+                          : 'Distance: Unavailable'} · Variety: {m.variety || 'Standard'}
+                      </p>
                     </div>
-                    <p className="mt-2 text-[11px] text-ink-soft">
-                      {m.distance_available
-                        ? `Straight-line ~${m.distance_km} km (not road)`
-                        : 'Distance: Unavailable'} · Variety: {m.variety || 'Standard'}
-                    </p>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </GlassCard>

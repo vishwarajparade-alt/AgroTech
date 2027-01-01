@@ -226,3 +226,15 @@ def reset_engine_cache() -> None:
         _CACHED_URL = None
         _CACHED_ENGINE = None
         _CACHED_SESSION_MAKER = None
+    try:
+        from services.farmer_db import reset_schema_capabilities_cache
+
+        reset_schema_capabilities_cache()
+    except ImportError:
+        pass
+    try:
+        from services.market_intelligence_service import clear_live_market_cache
+
+        clear_live_market_cache()
+    except ImportError:
+        pass

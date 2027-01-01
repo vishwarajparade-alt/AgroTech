@@ -712,6 +712,106 @@ class TestSession8MarketIntelligence(unittest.TestCase):
             self.assertEqual(del_w.status_code, 200)
             self.assertEqual(del_w.json()["count"], 0)
 
+    def test_13_upstream_headers_timeout_retry_cache_and_soyabean_alias(self) -> None:
+        today_str = datetime.now(timezone.utc).date().isoformat()
+        seen_client_kwargs = []
+        seen_commodities = []
+        attempts = {"count": 0}
+
+        class _TransientClient:
+            def __init__(self, *args, **kwargs):
+                seen_client_kwargs.append(kwargs)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def get(self, url, params=None):
+                attempts["count"] += 1
+                seen_commodities.append((params or {}).get("filters[commodity]"))
+                if attempts["count"] == 1:
+                    return _MockAsyncResponse(503, {})
+                if (params or {}).get("filters[commodity]") == "Soybean":
+                    return _MockAsyncResponse(200, {"records": []})
+                return _MockAsyncResponse(
+                    200,
+                    {
+                        "records": [
+                            {
+                                "state": "Madhya Pradesh",
+                                "district": "Indore",
+                                "market": "Indore APMC",
+                                "commodity": "Soyabean",
+                                "variety": "Yellow",
+                                "min_price": "4400",
+                                "max_price": "4900",
+                                "modal_price": "4700",
+                                "arrival_date": today_str,
+                            }
+                        ]
+                    },
+                )
+
+        mis.clear_live_market_cache()
+        with (
+            mock.patch.object(mis, "_ALLOW_MOCKED_CACHE", True),
+            mock.patch("services.market_intelligence_service.httpx.AsyncClient", _TransientClient),
+        ):
+            r1 = self.client.get("/api/market/prices?commodity=Soybean&unit=quintal")
+            self.assertEqual(r1.status_code, 200)
+            b1 = r1.json()
+            self.assertEqual(b1["status"], "ok")
+            self.assertFalse(b1["cache_hit"])
+            self.assertEqual(b1["records"][0]["market"], "Indore APMC")
+            # 1st attempt: 503 on Soybean -> retry -> 200 [] on Soybean -> fallback Soyabean -> 200 record
+            self.assertEqual(attempts["count"], 3)
+            self.assertEqual(seen_commodities, ["Soybean", "Soybean", "Soyabean"])
+            self.assertTrue(len(seen_client_kwargs) >= 1)
+            hdrs = seen_client_kwargs[0].get("headers") or {}
+            self.assertNotIn("python-httpx", hdrs.get("User-Agent", "").lower())
+            self.assertIn("AgroTechAI", hdrs.get("User-Agent", ""))
+            timeout_cfg = seen_client_kwargs[0].get("timeout")
+            self.assertIsInstance(timeout_cfg, httpx.Timeout)
+            self.assertEqual(timeout_cfg.connect, 10.0)
+            self.assertEqual(timeout_cfg.read, 20.0)
+
+            # Second request with smaller limit & different unit hits short-TTL cache cleanly (no extra HTTP call)
+            before_cache = attempts["count"]
+            r2 = self.client.get("/api/market/prices?commodity=Soybean&unit=kg&limit=50")
+            self.assertEqual(r2.status_code, 200)
+            b2 = r2.json()
+            self.assertTrue(b2["cache_hit"])
+            self.assertEqual(b2["display_unit"], "kg")
+            self.assertEqual(b2["records"][0]["display_modal_price"], 47.0)
+            self.assertEqual(attempts["count"], before_cache)
+
+            # Explicit refresh=true bypasses cache
+            r3 = self.client.get("/api/market/prices?commodity=Soybean&refresh=true")
+            self.assertEqual(r3.status_code, 200)
+            self.assertFalse(r3.json()["cache_hit"])
+            self.assertGreater(attempts["count"], before_cache)
+
+        # 401 auth error must NOT retry and must NEVER leak the API key
+        auth_calls = {"count": 0}
+
+        async def _auth_fail(url, params=None):
+            auth_calls["count"] += 1
+            req = httpx.Request("GET", f"{mis.MANDI_PRICE_URL}?api-key=super-secret-agmarknet-value")
+            resp = httpx.Response(401, request=req)
+            raise httpx.HTTPStatusError("401 Unauthorized", request=req, response=resp)
+
+        mis.clear_live_market_cache()
+        with self._mock_httpx_get(_auth_fail):
+            r_auth = self.client.get("/api/market/prices?commodity=Onion")
+            self.assertEqual(r_auth.status_code, 200)
+            ba = r_auth.json()
+            self.assertEqual(ba["status"], "source_unavailable")
+            self.assertEqual(ba["data_quality"].get("upstream_http_status"), 401)
+            self.assertEqual(auth_calls["count"], 1)
+            self.assertNotIn("super-secret-agmarknet-value", repr(ba))
+
 
 if __name__ == "__main__":
     unittest.main()

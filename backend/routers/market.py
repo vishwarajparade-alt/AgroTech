@@ -252,6 +252,7 @@ async def get_market_prices(
     market: Optional[str] = Query(default=None, max_length=100),
     unit: str = Query(default="quintal", max_length=24),
     limit: int = Query(default=100, ge=1, le=200),
+    refresh: bool = Query(default=False),
 ):
     """Return live AGMARKNET commodity prices with freshness metadata, unit conversion, and non-fabricated errors."""
     norm_unit = normalize_weight_unit(unit)
@@ -269,6 +270,7 @@ async def get_market_prices(
         market=market,
         target_unit=norm_unit,
         limit=limit,
+        bypass_cache=refresh,
     )
     varieties = sorted({str(r.get("variety") or "").strip() for r in result.get("records") or [] if r.get("variety")})
     return {
@@ -331,6 +333,7 @@ async def get_nearby_mandis(
     unit: str = Query(default="quintal", max_length=24),
     include_distance: bool = Query(default=False),
     sort_by: Literal["price", "distance"] = Query(default="price"),
+    refresh: bool = Query(default=False),
     mode: Optional[Literal["daily_use", "my_farm"]] = Query(default=None),
     authorization: Optional[str] = Header(default=None),
     x_app_mode: Optional[str] = Header(default=None, alias="X-App-Mode"),
@@ -376,6 +379,7 @@ async def get_nearby_mandis(
         target_unit=norm_unit,
         limit=100,
         preserve_upstream_coords=True,
+        bypass_cache=refresh,
     )
 
     # Resolve saved farm coords server-side ONLY when permitted & not Daily Use (never leaked in response)
@@ -578,6 +582,7 @@ async def get_market_trends(
     state: Optional[str] = Query(default=None, max_length=80),
     district: Optional[str] = Query(default=None, max_length=80),
     market: Optional[str] = Query(default=None, max_length=100),
+    refresh: bool = Query(default=False),
 ):
     """Analyze chronological observed historical prices without fabricating future price forecasts."""
     live = await fetch_live_mandi_prices(
@@ -587,6 +592,7 @@ async def get_market_trends(
         market=market,
         target_unit="quintal",
         limit=200,
+        bypass_cache=refresh,
     )
     records = live.get("records") or []
     trend = analyze_historical_trends(
@@ -616,6 +622,7 @@ async def get_market_timing_decision(
     harvest_record_id: Optional[str] = Query(default=None, max_length=64),
     reference_date: Optional[str] = Query(default=None),
     transport_cost: Optional[float] = Query(default=None),
+    refresh: bool = Query(default=False),
     mode: Optional[Literal["daily_use", "my_farm"]] = Query(default=None),
     authorization: Optional[str] = Header(default=None),
     x_app_mode: Optional[str] = Header(default=None, alias="X-App-Mode"),
@@ -637,6 +644,7 @@ async def get_market_timing_decision(
         harvest_record_id=harvest_record_id,
         reference_date=reference_date,
         transport_cost=transport_cost,
+        bypass_cache=refresh,
     )
 
 

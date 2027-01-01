@@ -45,14 +45,20 @@ _TWO_DP = Decimal("0.01")
 _SIX_DP = Decimal("0.000001")
 _SQLITE_TX_LOCK = threading.Lock()
 _SCHEMA_CAPS_LOCK = threading.Lock()
-_SCHEMA_CAPS_CACHE: Dict[int, Dict[str, Any]] = {}
+_SCHEMA_CAPS_CACHE: Dict[Tuple[int, str], Dict[str, Any]] = {}
+
+
+def reset_schema_capabilities_cache() -> None:
+    """Clear cached per-engine schema metadata (called when SQLAlchemy engines are reset)."""
+    with _SCHEMA_CAPS_LOCK:
+        _SCHEMA_CAPS_CACHE.clear()
 
 
 def _get_schema_capabilities(session: Session) -> Dict[str, Any]:
     """Inspect existing DB tables and farmer_profiles columns once per SQLAlchemy Engine."""
     bind = session.get_bind()
     engine_obj = getattr(bind, "engine", bind)
-    cache_key = id(engine_obj)
+    cache_key = (id(engine_obj), str(getattr(engine_obj, "url", "")))
     with _SCHEMA_CAPS_LOCK:
         cached = _SCHEMA_CAPS_CACHE.get(cache_key)
         if cached is not None:
