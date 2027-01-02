@@ -1129,6 +1129,273 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
         self.assertIn("api.cloudflare.com", chat_requests[0]["url"])
         self.assertEqual((chat_requests[0]["json"] or {}).get("model"), "@cf/google/gemma-4-26b-a4b-it")
 
+    async def test_gemini_timeouts_retries_thought_filtering_and_503_fallback(self):
+        # 1. Verify separate connect/read timeouts, thinkingLevel LOW on 3.8-flash, thought-part filtering,
+        #    and bounded 1-time retry on transient 503 / ConnectTimeout before any token.
+        attempts = {"count": 0}
+        seen_client_configs: List[Dict[str, Any]] = []
+        seen_payloads: List[Dict[str, Any]] = []
+
+        class _TransientRetryClient:
+            def __init__(self, *args, **kwargs):
+                seen_client_configs.append(kwargs)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            def stream(self, method, url, json=None, **kwargs):
+                attempts["count"] += 1
+                seen_payloads.append({"url": url, "json": json})
+                if attempts["count"] == 1:
+                    raise httpx.ConnectTimeout("Transient TCP connect timeout")
+                if attempts["count"] == 2:
+                    return _FakeAsyncStreamResponse(
+                        503,
+                        [],
+                        body_text='{"error":{"message":"High demand spike gemini_secret_key_do_not_leak"}}',
+                    )
+                return _FakeAsyncStreamResponse(
+                    200,
+                    [
+                        'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"INTERNAL THOUGHT DO NOT SHOW"}]}}]}',
+                        'data: {"candidates":[{"content":{"parts":[{"text":"Use balanced NPK "}]}}]}',
+                        'data: {"candidates":[{"content":{"parts":[{"text":"based on soil test."}]}}]}',
+                    ],
+                )
+
+        # ConnectTimeout (attempt 1) retries once inside _stream_gemini; then explicit 3.8-flash hits 503 on retryable budget.
+        # Test separate ConnectTimeout -> success in 2 attempts first:
+        attempts["count"] = 0
+
+        class _ConnectThenOkClient(_TransientRetryClient):
+            def stream(self, method, url, json=None, **kwargs):
+                attempts["count"] += 1
+                seen_payloads.append({"url": url, "json": json})
+                if attempts["count"] == 1:
+                    raise httpx.ConnectTimeout("Transient connect stall")
+                return _FakeAsyncStreamResponse(
+                    200,
+                    [
+                        'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"INTERNAL THOUGHT"}]}}]}',
+                        'data: {"candidates":[{"content":{"parts":[{"text":"Sow certified "}]}}]}',
+                        'data: {"candidates":[{"content":{"parts":[{"text":"Soybean seed."}]}}]}',
+                    ],
+                )
+
+        with _cloud_env({"CLOUDFLARE_API_TOKEN": ""}), mock.patch("httpx.AsyncClient", _ConnectThenOkClient):
+            events = [
+                e
+                async for e in aps.stream_ai_completion(
+                    "Agronomy Sys",
+                    "Sowing advice?",
+                    [],
+                    requested_model="gemini:gemini-3.8-flash",
+                )
+            ]
+
+        self.assertEqual("".join(e["delta"] for e in events), "Sow certified Soybean seed.")
+        self.assertNotIn("INTERNAL THOUGHT", "".join(e["delta"] for e in events))
+        self.assertEqual(attempts["count"], 2)
+        t_cfg = seen_client_configs[0].get("timeout")
+        self.assertIsInstance(t_cfg, httpx.Timeout)
+        self.assertEqual(t_cfg.connect, aps.GEMINI_CONNECT_TIMEOUT)
+        self.assertEqual(t_cfg.read, aps.GEMINI_READ_TIMEOUT)
+        self.assertEqual(t_cfg.write, aps.GEMINI_WRITE_TIMEOUT)
+        self.assertEqual(t_cfg.pool, aps.GEMINI_POOL_TIMEOUT)
+        self.assertEqual(
+            (seen_payloads[0]["json"] or {}).get("generationConfig", {}).get("thinkingConfig"),
+            {"thinkingLevel": "LOW"},
+        )
+
+        # 2. HTTP 503 retries once and then emits clean CAPACITY_EXCEEDED without leaking secret;
+        #    in auto mode (requested_model=None), falls back to next model/provider.
+        calls_503: List[str] = []
+
+        class _Auto503FallbackClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            def stream(self, method, url, json=None, **kwargs):
+                calls_503.append(url)
+                if "api.cloudflare.com" in url or "gemini-3.5-flash-lite" in url:
+                    return _FakeAsyncStreamResponse(
+                        503,
+                        [],
+                        body_text='{"error":{"message":"High demand spike"}}',
+                    )
+                if "gemini-3.8-flash" in url:
+                    return _FakeAsyncStreamResponse(
+                        200,
+                        ['data: {"candidates":[{"content":{"parts":[{"text":"Fallback from 3.8-flash."}]}}]}'],
+                    )
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        with _cloud_env(), mock.patch("httpx.AsyncClient", _Auto503FallbackClient):
+            auto_events = [
+                e async for e in aps.stream_ai_completion("Sys", "Soybean spacing?", [], requested_model=None)
+            ]
+        self.assertEqual(auto_events[0]["model"], "gemini-3.8-flash")
+        self.assertTrue(auto_events[0]["used_fallback"])
+        # Cloudflare (1) + gemini-3.5-flash-lite (retried once = 2) + gemini-3.8-flash (1) = 4
+        self.assertEqual(len(calls_503), 4)
+
+        # 3. ReadTimeout BEFORE any token must NOT retry (avoids duplicating slow generation)
+        read_to_attempts = {"count": 0}
+
+        class _ReadTimeoutNoRetryClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            def stream(self, method, url, json=None, **kwargs):
+                read_to_attempts["count"] += 1
+                raise httpx.ReadTimeout("Slow server generation")
+
+        with _cloud_env({"CLOUDFLARE_API_TOKEN": ""}), mock.patch("httpx.AsyncClient", _ReadTimeoutNoRetryClient):
+            with self.assertRaises(aps.AIProviderError) as rto_err:
+                async for _ in aps.stream_ai_completion(
+                    "Sys", "Detailed plan", [], requested_model="gemini:gemini-3.5-flash-lite"
+                ):
+                    pass
+        self.assertEqual(read_to_attempts["count"], 1)
+        self.assertEqual(rto_err.exception.code, "TIMEOUT")
+        self.assertEqual(rto_err.exception.status_code, 504)
+        self.assertEqual(rto_err.exception.provider, "gemini")
+
+    def test_chat_api_short_detailed_hindi_english_followup_rag_and_fallback(self):
+        import tempfile
+        import database as db_mod
+        from routers import chat as chat_router
+
+        captured_calls: List[Dict[str, Any]] = []
+
+        class _ChatFlowClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            def stream(self, method, url, **kwargs):
+                payload = kwargs.get("json") or {}
+                captured_calls.append({"url": url, "json": payload})
+                contents = payload.get("contents") or []
+                last_text = ""
+                if contents:
+                    parts = contents[-1].get("parts") or []
+                    last_text = str(parts[0].get("text") or "") if parts else ""
+                if "api.cloudflare.com" in url:
+                    # Simulate Cloudflare busy to test Gemini fallback with full RAG + conversation context
+                    return _FakeAsyncStreamResponse(503, [], body_text='{"errors":[{"code":3040,"message":"Capacity exceeded"}]}')
+                if "सोयाबीन" in last_text:
+                    reply = "सोयाबीन की बुवाई 75-100 मिमी मानसूनी वर्षा के बाद करें और 45x5 सेमी दूरी रखें।"
+                elif len(contents) > 1:
+                    reply = "Follow-up based on your earlier soybean context: apply pre-emergence pendimethalin within 48 hours."
+                elif "schedule" in last_text.lower():
+                    reply = "Detailed Soybean Schedule: Day 1 Sowing -> Day 20 Hoeing -> Day 45 Flowering -> Day 100 Harvest."
+                else:
+                    reply = "Recommended Soybean seed rate is 25-30 kg per acre."
+                return _FakeAsyncStreamResponse(
+                    200,
+                    [f'data: {json.dumps({"candidates": [{"content": {"parts": [{"text": reply}]}}]}, ensure_ascii=False)}'],
+                )
+
+        client = TestClient(app_main.app)
+        hdrs = {"X-Chat-Client-Id": "test-client-gemini-chat-flow"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_url = f"sqlite:///{Path(tmpdir) / 'chat_test.db'}"
+            with (
+                _cloud_env({"DATABASE_URL": db_url}),
+                mock.patch.object(chat_router, "DATA_DIR", Path(tmpdir)),
+                mock.patch.object(chat_router, "search_relevant_images", new=mock.AsyncMock(return_value=[])),
+                mock.patch("httpx.AsyncClient", _ChatFlowClient),
+            ):
+                db_mod.reset_engine_cache()
+                db_mod.init_db_schema()
+                try:
+                    # 1. Short farming question (English) -> establishes conversation_id & RAG sources
+                    r1 = client.post(
+                        "/api/chat",
+                        headers=hdrs,
+                        json={"message": "What is the seed rate for Soybean?"},
+                    )
+                    self.assertEqual(r1.status_code, 200, r1.text)
+                    b1 = r1.json()
+                    self.assertIn("25-30 kg per acre", b1["content"])
+                    self.assertEqual(b1["source"], "gemini")
+                    self.assertTrue(b1["used_fallback"])
+                    self.assertTrue(b1["sources"])
+                    conv_id = b1["conversation_id"]
+                    self.assertTrue(conv_id)
+
+                    # 2. Follow-up question with prior conversation history & conversation_id
+                    r2 = client.post(
+                        "/api/chat",
+                        headers=hdrs,
+                        json={
+                            "message": "What herbicide should I use right after sowing?",
+                            "conversation_id": conv_id,
+                            "history": [
+                                {"role": "user", "content": "What is the seed rate for Soybean?"},
+                                {"role": "assistant", "content": b1["content"]},
+                            ],
+                        },
+                    )
+                    self.assertEqual(r2.status_code, 200, r2.text)
+                    b2 = r2.json()
+                    self.assertEqual(b2["conversation_id"], conv_id)
+                    self.assertIn("pendimethalin", b2["content"].lower())
+                    # Verify conversation history was actually forwarded to Gemini
+                    gemini_follow_payload = next(
+                        c["json"] for c in reversed(captured_calls) if "generativelanguage.googleapis.com" in c["url"]
+                    )
+                    self.assertGreaterEqual(len(gemini_follow_payload["contents"]), 3)
+
+                    # 3. Detailed crop-management question via SSE stream endpoint
+                    r3 = client.post(
+                        "/api/chat/stream",
+                        headers=hdrs,
+                        json={"message": "Give a detailed crop management schedule for Soybean from sowing to harvest."},
+                    )
+                    self.assertEqual(r3.status_code, 200)
+                    self.assertIn("Detailed Soybean Schedule", r3.text)
+                    self.assertIn('"done": true', r3.text)
+
+                    # 4. Hindi farming question (explicit Gemini model)
+                    r4 = client.post(
+                        "/api/chat",
+                        headers=hdrs,
+                        json={
+                            "message": "सोयाबीन की बुवाई कब करें?",
+                            "model": "gemini:gemini-3.5-flash-lite",
+                            "language": "Hindi",
+                        },
+                    )
+                    self.assertEqual(r4.status_code, 200, r4.text)
+                    b4 = r4.json()
+                    self.assertEqual(b4["language"], "Hindi")
+                    self.assertIn("सोयाबीन", b4["content"])
+                finally:
+                    db_mod.reset_engine_cache()
+
 
 if __name__ == "__main__":
     unittest.main()

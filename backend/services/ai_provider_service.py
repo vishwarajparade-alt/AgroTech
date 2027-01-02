@@ -580,6 +580,19 @@ def get_gemini_candidate_models(keys: Optional[Dict[str, Any]] = None) -> List[s
     return candidates
 
 
+GEMINI_CONNECT_TIMEOUT = 10.0
+GEMINI_READ_TIMEOUT = 60.0
+GEMINI_WRITE_TIMEOUT = 15.0
+GEMINI_POOL_TIMEOUT = 5.0
+GEMINI_PRE_TOKEN_RETRY_DELAY = 0.6
+
+CLOUD_CONNECT_TIMEOUT = 10.0
+CLOUD_READ_TIMEOUT = 50.0
+CLOUD_WRITE_TIMEOUT = 15.0
+CLOUD_POOL_TIMEOUT = 5.0
+CLOUD_CHAT_TOTAL_BUDGET = 90.0
+
+
 def _extract_gemini_text_parts(parts: Any) -> Tuple[str, bool]:
     """Collect non-thinking text parts from a Gemini candidate payload."""
     if not isinstance(parts, list):
@@ -596,6 +609,17 @@ def _extract_gemini_text_parts(parts: Any) -> Tuple[str, bool]:
         if isinstance(text, str) and text:
             chunks.append(text)
     return "".join(chunks).strip(), saw_thoughts
+
+
+def _extract_gemini_stream_delta(parts: Any) -> str:
+    """Collect visible text deltas from a Gemini SSE chunk without stripping inter-token whitespace."""
+    if not isinstance(parts, list):
+        return ""
+    return "".join(
+        str(part.get("text") or "")
+        for part in parts
+        if isinstance(part, dict) and not part.get("thought") and part.get("text")
+    )
 
 
 def extract_json_object(raw_text: Any) -> Optional[Dict[str, Any]]:
@@ -673,6 +697,7 @@ def _gemini_generation_config(
     temperature: Optional[float] = None,
     max_output_tokens: Optional[int] = None,
     response_mime_type: Optional[str] = None,
+    thinking_level: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build Gemini generationConfig while omitting unsupported sampling flags on Flash-Lite models."""
     cfg: Dict[str, Any] = {}
@@ -683,6 +708,8 @@ def _gemini_generation_config(
         cfg["maxOutputTokens"] = max_output_tokens
     if response_mime_type:
         cfg["responseMimeType"] = response_mime_type
+    if thinking_level:
+        cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
     return cfg
 
 
@@ -1488,6 +1515,13 @@ def _classify_http_status(provider: str, status_code: int, body_text: str) -> AI
             status_code=429,
             provider=provider,
         )
+    if status_code == 503:
+        return AIProviderError(
+            f"{label} model is temporarily experiencing high demand (HTTP 503). Please retry shortly or switch to another configured model.",
+            code="CAPACITY_EXCEEDED",
+            status_code=503,
+            provider=provider,
+        )
     if status_code == 410 or (provider == "cloudflare" and err_code == 5028):
         return AIProviderError(
             f"{label} model endpoint is deprecated or retired (410/5028). Update CLOUDFLARE_MODEL or use Gemini.",
@@ -1562,6 +1596,29 @@ def _openai_messages(
     return msgs
 
 
+def _build_bounded_timeout(
+    *,
+    connect: float,
+    read: float,
+    write: float,
+    pool: float,
+    deadline: Optional[float],
+    provider: str,
+    timeout_message: str,
+) -> httpx.Timeout:
+    if deadline is None:
+        return httpx.Timeout(connect=connect, read=read, write=write, pool=pool)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AIProviderError(timeout_message, code="TIMEOUT", status_code=504, provider=provider)
+    return httpx.Timeout(
+        connect=min(connect, remaining),
+        read=min(read, remaining),
+        write=min(write, remaining),
+        pool=min(pool, remaining),
+    )
+
+
 async def _stream_gemini(
     api_key: str,
     model: str,
@@ -1571,8 +1628,10 @@ async def _stream_gemini(
     image_attachments: Optional[List[Dict[str, Any]]],
     temperature: float,
     max_tokens: Optional[int] = None,
+    total_budget_seconds: Optional[float] = None,
 ) -> AsyncIterator[str]:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent"
+    chat_thinking_level = "LOW" if "gemini-3.8" in (model or "").lower() else None
     payload = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": _gemini_contents(user_prompt, history, image_attachments),
@@ -1580,45 +1639,128 @@ async def _stream_gemini(
             model,
             temperature=temperature,
             max_output_tokens=max_tokens or 2048,
+            thinking_level=chat_thinking_level,
         ),
     }
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
-            async with client.stream(
-                "POST",
-                url,
-                params={"alt": "sse"},
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-            ) as response:
-                if response.status_code != 200:
-                    body = (await response.aread()).decode("utf-8", errors="replace")
-                    raise _classify_http_status("gemini", response.status_code, body)
+    deadline = (
+        (time.monotonic() + total_budget_seconds)
+        if (total_budget_seconds is not None and total_budget_seconds > 0)
+        else None
+    )
+    max_attempts = 2
+    for attempt in range(max_attempts):
+        emitted_any = False
+        timeout = _build_bounded_timeout(
+            connect=GEMINI_CONNECT_TIMEOUT,
+            read=GEMINI_READ_TIMEOUT,
+            write=GEMINI_WRITE_TIMEOUT,
+            pool=GEMINI_POOL_TIMEOUT,
+            deadline=deadline,
+            provider="gemini",
+            timeout_message="Gemini API timed out before completing the response.",
+        )
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream(
+                    "POST",
+                    url,
+                    params={"alt": "sse"},
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                ) as response:
+                    if response.status_code != 200:
+                        body = (await response.aread()).decode("utf-8", errors="replace")
+                        classified = _classify_http_status("gemini", response.status_code, body)
+                        # Retry once only on transient pre-generation server/demand errors (502/503/504)
+                        can_retry = (
+                            not emitted_any
+                            and attempt + 1 < max_attempts
+                            and response.status_code in (502, 503, 504)
+                            and (deadline is None or (deadline - time.monotonic()) > (GEMINI_PRE_TOKEN_RETRY_DELAY + 5.0))
+                        )
+                        if can_retry:
+                            logger.warning(
+                                "Gemini transient HTTP %d before streaming (model=%s, attempt %d/%d); retrying once.",
+                                response.status_code,
+                                model,
+                                attempt + 1,
+                                max_attempts,
+                            )
+                            await asyncio.sleep(GEMINI_PRE_TOKEN_RETRY_DELAY)
+                            continue
+                        raise classified
 
-                async for line in response.aiter_lines():
-                    stripped = line.strip()
-                    if not stripped.startswith("data:"):
-                        continue
-                    data_str = stripped[5:].strip()
-                    if not data_str or data_str == "[DONE]":
-                        continue
-                    try:
-                        chunk = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-                    candidates = chunk.get("candidates") or []
-                    if not candidates:
-                        continue
-                    parts = (candidates[0].get("content") or {}).get("parts") or []
-                    text_chunk = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text"))
-                    if text_chunk:
-                        yield text_chunk
-    except AIProviderError:
-        raise
-    except httpx.TimeoutException as exc:
-        raise AIProviderError("Gemini API timed out before completing the response.", code="TIMEOUT", status_code=504, provider="gemini") from exc
-    except httpx.HTTPError as exc:
-        raise AIProviderError(f"Could not connect to Gemini API ({type(exc).__name__}).", code="NETWORK_ERROR", status_code=502, provider="gemini") from exc
+                    async for line in response.aiter_lines():
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise AIProviderError(
+                                "Gemini API timed out before completing the response.",
+                                code="TIMEOUT",
+                                status_code=504,
+                                provider="gemini",
+                            )
+                        stripped = line.strip()
+                        if not stripped.startswith("data:"):
+                            continue
+                        data_str = stripped[5:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        candidates = chunk.get("candidates") or []
+                        if not candidates:
+                            continue
+                        parts = (candidates[0].get("content") or {}).get("parts") or []
+                        text_chunk = _extract_gemini_stream_delta(parts)
+                        if text_chunk:
+                            emitted_any = True
+                            yield text_chunk
+                    return
+        except AIProviderError:
+            raise
+        except httpx.ConnectTimeout as exc:
+            can_retry = (
+                not emitted_any
+                and attempt + 1 < max_attempts
+                and (deadline is None or (deadline - time.monotonic()) > (GEMINI_PRE_TOKEN_RETRY_DELAY + 5.0))
+            )
+            if can_retry:
+                logger.warning("Gemini connect timeout (model=%s, attempt %d/%d); retrying once.", model, attempt + 1, max_attempts)
+                await asyncio.sleep(GEMINI_PRE_TOKEN_RETRY_DELAY)
+                continue
+            raise AIProviderError(
+                "Gemini API timed out while establishing a connection. Please retry shortly.",
+                code="TIMEOUT",
+                status_code=504,
+                provider="gemini",
+            ) from exc
+        except httpx.TimeoutException as exc:
+            # Never retry ReadTimeout/WriteTimeout automatically to avoid duplicating in-flight generation
+            msg = (
+                "Gemini stream timed out mid-response before finishing."
+                if emitted_any
+                else "Gemini API timed out before completing the response."
+            )
+            raise AIProviderError(msg, code="TIMEOUT", status_code=504, provider="gemini") from exc
+        except httpx.ConnectError as exc:
+            can_retry = (
+                not emitted_any
+                and attempt + 1 < max_attempts
+                and (deadline is None or (deadline - time.monotonic()) > (GEMINI_PRE_TOKEN_RETRY_DELAY + 5.0))
+            )
+            if can_retry:
+                logger.warning("Gemini connect error (model=%s, attempt %d/%d); retrying once.", model, attempt + 1, max_attempts)
+                await asyncio.sleep(GEMINI_PRE_TOKEN_RETRY_DELAY)
+                continue
+            raise AIProviderError(
+                "Could not connect to Gemini API (connection failed).",
+                code="NETWORK_ERROR",
+                status_code=502,
+                provider="gemini",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise AIProviderError(f"Could not connect to Gemini API ({type(exc).__name__}).", code="NETWORK_ERROR", status_code=502, provider="gemini") from exc
 
 
 async def _stream_ollama(
@@ -1847,6 +1989,7 @@ async def _stream_openai_compatible(
     image_attachments: Optional[List[Dict[str, Any]]],
     temperature: float,
     max_tokens: Optional[int] = None,
+    total_budget_seconds: Optional[float] = None,
 ) -> AsyncIterator[str]:
     payload: Dict[str, Any] = {
         "model": model,
@@ -1857,8 +2000,22 @@ async def _stream_openai_compatible(
     }
     if provider == "cloudflare" and "gemma-4" in (model or "").lower():
         payload["chat_template_kwargs"] = {"enable_thinking": False}
+    deadline = (
+        (time.monotonic() + total_budget_seconds)
+        if (total_budget_seconds is not None and total_budget_seconds > 0)
+        else None
+    )
+    timeout = _build_bounded_timeout(
+        connect=CLOUD_CONNECT_TIMEOUT,
+        read=CLOUD_READ_TIMEOUT,
+        write=CLOUD_WRITE_TIMEOUT,
+        pool=CLOUD_POOL_TIMEOUT,
+        deadline=deadline,
+        provider=provider,
+        timeout_message=f"{provider.title()} API timed out.",
+    )
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream(
                 "POST",
                 url,
@@ -1914,7 +2071,10 @@ async def stream_ai_completion(
     chain = _resolve_provider_chain(requested_model, needs_vision=needs_vision)
 
     started_at = time.monotonic()
-    hard_deadline = (started_at + total_budget_seconds) if (total_budget_seconds is not None and total_budget_seconds > 0) else None
+    effective_budget = total_budget_seconds
+    if effective_budget is None and not all(p == "ollama" for p, _ in chain):
+        effective_budget = CLOUD_CHAT_TOTAL_BUDGET
+    hard_deadline = (started_at + effective_budget) if (effective_budget is not None and effective_budget > 0) else None
     last_error: Optional[AIProviderError] = None
     failed_auth_providers = set()
     primary_provider, primary_model = chain[0]
@@ -1967,6 +2127,7 @@ async def stream_ai_completion(
                     None,
                     temperature,
                     max_tokens=max_tokens,
+                    total_budget_seconds=remaining_budget,
                 )
             elif provider == "gemini":
                 gen = _stream_gemini(
@@ -1978,6 +2139,7 @@ async def stream_ai_completion(
                     image_attachments,
                     temperature,
                     max_tokens=max_tokens,
+                    total_budget_seconds=remaining_budget,
                 )
             elif provider == "openai":
                 gen = _stream_openai_compatible(
@@ -1991,6 +2153,7 @@ async def stream_ai_completion(
                     image_attachments,
                     temperature,
                     max_tokens=max_tokens,
+                    total_budget_seconds=remaining_budget,
                 )
             else:
                 gen = _stream_openai_compatible(
@@ -2004,6 +2167,7 @@ async def stream_ai_completion(
                     None,
                     temperature,
                     max_tokens=max_tokens,
+                    total_budget_seconds=remaining_budget,
                 )
 
             async for delta in gen:
@@ -2072,6 +2236,7 @@ async def generate_ai_completion(
 ) -> Dict[str, str]:
     """Non-streaming completion built on the unified streaming provider pipeline with a bounded total deadline for remote Ollama."""
     effective_timeout = total_timeout
+    timeout_provider = "ai"
     if effective_timeout is None:
         keys = _get_runtime_keys()
         mode, url_ok, _, _ = _ollama_mode(keys)
@@ -2085,6 +2250,9 @@ async def generate_ai_completion(
             }
             if not req_clean or req_clean.startswith("ollama:") or req_clean in known_remote:
                 effective_timeout = REMOTE_OLLAMA_NON_STREAM_BUDGET
+                timeout_provider = "ollama"
+        if effective_timeout is None and mode != "local":
+            effective_timeout = CLOUD_CHAT_TOTAL_BUDGET
 
     async def _collect() -> Dict[str, Any]:
         chunks: List[str] = []
@@ -2141,7 +2309,7 @@ async def generate_ai_completion(
                 "AI request exceeded the maximum total generation deadline before finishing. Please try a shorter question or streaming chat.",
                 code="TIMEOUT",
                 status_code=504,
-                provider="ollama",
+                provider=timeout_provider,
             ) from exc
     return await _collect()
 
@@ -2240,7 +2408,9 @@ async def generate_vision_json(
                 ),
             }
             try:
-                async with httpx.AsyncClient(timeout=35.0) as client:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(connect=GEMINI_CONNECT_TIMEOUT, read=40.0, write=GEMINI_WRITE_TIMEOUT, pool=GEMINI_POOL_TIMEOUT)
+                ) as client:
                     res = await client.post(url, headers={"x-goog-api-key": keys["gemini_key"]}, json=payload)
                 if res.status_code == 200:
                     data = res.json()
