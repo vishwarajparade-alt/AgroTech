@@ -1386,6 +1386,18 @@ def _resolve_provider_chain(requested_model: Optional[str], needs_vision: bool =
                 status_code=503,
                 provider=req_provider,
             )
+        if req_provider == "gemini":
+            chain: List[Tuple[str, str]] = [("gemini", req_name)]
+            if not needs_vision:
+                if cf_ready:
+                    chain.append(("cloudflare", keys["cloudflare_model"]))
+                if keys["openai_key"]:
+                    chain.append(("openai", keys["openai_model"]))
+                if keys["hf_token"]:
+                    chain.append(("huggingface", keys["hf_model"]))
+            elif keys["openai_key"]:
+                chain.append(("openai", keys["openai_model"]))
+            return chain
         return [(req_provider, req_name)]
 
     if not configured_defaults:
@@ -1671,11 +1683,11 @@ async def _stream_gemini(
                     if response.status_code != 200:
                         body = (await response.aread()).decode("utf-8", errors="replace")
                         classified = _classify_http_status("gemini", response.status_code, body)
-                        # Retry once only on transient pre-generation server/demand errors (502/503/504)
+                        # Do NOT retry 503 (overloaded) repeatedly; retry once only on gateway 502/504 glitches.
                         can_retry = (
                             not emitted_any
                             and attempt + 1 < max_attempts
-                            and response.status_code in (502, 503, 504)
+                            and response.status_code in (502, 504)
                             and (deadline is None or (deadline - time.monotonic()) > (GEMINI_PRE_TOKEN_RETRY_DELAY + 5.0))
                         )
                         if can_retry:

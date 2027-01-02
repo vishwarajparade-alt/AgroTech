@@ -1245,8 +1245,8 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
             ]
         self.assertEqual(auto_events[0]["model"], "gemini-3.8-flash")
         self.assertTrue(auto_events[0]["used_fallback"])
-        # Cloudflare (1) + gemini-3.5-flash-lite (retried once = 2) + gemini-3.8-flash (1) = 4
-        self.assertEqual(len(calls_503), 4)
+        # Cloudflare (1) + gemini-3.5-flash-lite (1, no 503 retry) + gemini-3.8-flash (1) = 3
+        self.assertEqual(len(calls_503), 3)
 
         # 3. ReadTimeout BEFORE any token must NOT retry (avoids duplicating slow generation)
         read_to_attempts = {"count": 0}
@@ -1393,6 +1393,123 @@ class TestCloudflareGeminiRouting(unittest.IsolatedAsyncioTestCase):
                     b4 = r4.json()
                     self.assertEqual(b4["language"], "Hindi")
                     self.assertIn("सोयाबीन", b4["content"])
+                finally:
+                    db_mod.reset_engine_cache()
+
+    def test_gemini_503_immediate_cloudflare_fallback_with_rag_history_and_hindi(self):
+        import tempfile
+        import database as db_mod
+        from routers import chat as chat_router
+
+        cf_payloads: List[Dict[str, Any]] = []
+        gemini_calls = {"count": 0}
+
+        class _Gemini503CloudflareOkClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            def stream(self, method, url, **kwargs):
+                payload = kwargs.get("json") or {}
+                if "generativelanguage.googleapis.com" in url:
+                    gemini_calls["count"] += 1
+                    return _FakeAsyncStreamResponse(
+                        503,
+                        [],
+                        body_text='{"error":{"message":"This model is currently experiencing high demand."}}',
+                    )
+                if "api.cloudflare.com" in url:
+                    cf_payloads.append(payload)
+                    msgs = payload.get("messages") or []
+                    sys_txt = str(msgs[0].get("content") or "") if msgs else ""
+                    last_user = str(msgs[-1].get("content") or "") if msgs else ""
+                    if "सोयाबीन" in last_user or "Hindi" in sys_txt:
+                        reply = "सोयाबीन के लिए संतुलित उर्वरक और समय पर निराई-गुड़ाई करें।"
+                    elif len(msgs) > 2:
+                        reply = "Follow-up confirmed on Cloudflare fallback using prior conversation context."
+                    else:
+                        reply = "Cloudflare Gemma 4 fallback succeeded with RAG context."
+                    return _FakeAsyncStreamResponse(
+                        200,
+                        [
+                            f'data: {json.dumps({"choices": [{"delta": {"content": reply}}]}, ensure_ascii=False)}',
+                            "data: [DONE]",
+                        ],
+                    )
+                raise AssertionError(f"Unexpected URL: {url}")
+
+        client = TestClient(app_main.app)
+        hdrs = {"X-Chat-Client-Id": "test-client-gemini503-cf-fallback"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_url = f"sqlite:///{Path(tmpdir) / 'gemini503_fb.db'}"
+            with (
+                _cloud_env({"DATABASE_URL": db_url}),
+                mock.patch.object(chat_router, "DATA_DIR", Path(tmpdir)),
+                mock.patch.object(chat_router, "search_relevant_images", new=mock.AsyncMock(return_value=[])),
+                mock.patch("httpx.AsyncClient", _Gemini503CloudflareOkClient),
+            ):
+                db_mod.reset_engine_cache()
+                db_mod.init_db_schema()
+                try:
+                    # 1. Explicit Gemini 3.8 Flash returns 503 -> zero retries -> immediate Cloudflare fallback (English + RAG)
+                    r1 = client.post(
+                        "/api/chat",
+                        headers=hdrs,
+                        json={"message": "What is ideal sowing spacing for Soybean?", "model": "gemini:gemini-3.8-flash"},
+                    )
+                    self.assertEqual(r1.status_code, 200, r1.text)
+                    b1 = r1.json()
+                    self.assertEqual(gemini_calls["count"], 1)
+                    self.assertEqual(b1["source"], "cloudflare")
+                    self.assertEqual(b1["model"], "@cf/google/gemma-4-26b-a4b-it")
+                    self.assertTrue(b1["used_fallback"])
+                    self.assertEqual(b1["primary_provider"], "gemini")
+                    self.assertTrue(b1["sources"])
+                    self.assertIn("VERIFIED AGROTECH CONTEXT", cf_payloads[-1]["messages"][0]["content"])
+
+                    # 2. Follow-up streaming query preserves conversation history & falls back cleanly
+                    r2 = client.post(
+                        "/api/chat/stream",
+                        headers=hdrs,
+                        json={
+                            "message": "What about basal fertilizer alongside that?",
+                            "model": "gemini:gemini-3.8-flash",
+                            "conversation_id": b1["conversation_id"],
+                            "history": [
+                                {"role": "user", "content": "What is ideal sowing spacing for Soybean?"},
+                                {"role": "assistant", "content": b1["content"]},
+                            ],
+                        },
+                    )
+                    self.assertEqual(r2.status_code, 200)
+                    self.assertIn("Follow-up confirmed on Cloudflare fallback", r2.text)
+                    self.assertGreaterEqual(len(cf_payloads[-1]["messages"]), 4)
+                    self.assertEqual(gemini_calls["count"], 2)
+
+                    # 3. Hindi query with Gemini 503 preserves Hindi language instruction on Cloudflare fallback
+                    r3 = client.post(
+                        "/api/chat",
+                        headers=hdrs,
+                        json={
+                            "message": "सोयाबीन की फसल में खाद कब डालें?",
+                            "model": "gemini:gemini-3.8-flash",
+                            "language": "Hindi",
+                        },
+                    )
+                    self.assertEqual(r3.status_code, 200, r3.text)
+                    b3 = r3.json()
+                    self.assertEqual(b3["language"], "Hindi")
+                    self.assertEqual(b3["source"], "cloudflare")
+                    self.assertTrue(b3["used_fallback"])
+                    self.assertIn("सोयाबीन", b3["content"])
+                    self.assertIn("Hindi", cf_payloads[-1]["messages"][0]["content"])
+                    self.assertEqual(gemini_calls["count"], 3)
                 finally:
                     db_mod.reset_engine_cache()
 
